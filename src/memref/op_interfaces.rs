@@ -14,8 +14,9 @@ use pliron::{
     dict_key,
     op::{Op, op_cast},
     operation::Operation,
+    printable::Printable,
     result::Result,
-    r#type::{Typed, type_cast},
+    r#type::{TypeInterfaceMarker, Typed, type_cast, type_impls},
     value::Value,
     verify_err,
 };
@@ -25,7 +26,7 @@ use crate::memref::{
     attributes::{PermutationAttr, ReductionDimsAttr, ReductionKindAttr, ShapedTypeHandle},
     layout::{is_valid_permutation, permute},
     ops::YieldOp,
-    type_interfaces::{Dimension, ShapedType},
+    type_interfaces::{Dimension, MultiDimensionalType, ShapedType},
     types::RankedMemrefType,
 };
 
@@ -180,6 +181,55 @@ pub trait CompatibleShapesOp<T: ShapedType>: AllResultsOfType<T> + AllOperandsOf
             }
         }
         compatible_shape.expect("Op has 0 results and 0 operands to determine compatible shape")
+    }
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum AllOperandsElementImplsTyErr {
+    #[error("Operand {idx}'s type {ty} is not a multi-dimensional type")]
+    NotMultiDimensional { idx: usize, ty: String },
+    #[error("Element type {element_ty} of operand {idx} does not implement {interface}")]
+    ElementNotImpl {
+        idx: usize,
+        interface: String,
+        element_ty: String,
+    },
+}
+
+/// An [Op] with only [multi-dimensional](MultiDimensionalType) operands,
+/// whose element types implement the [type interface](TypeInterfaceMarker) `I`.
+#[op_interface]
+pub trait AllOperandsElementImplsTy<I: ?Sized + TypeInterfaceMarker + 'static> {
+    fn verify(op: &dyn Op, ctx: &Context) -> Result<()>
+    where
+        Self: Sized,
+    {
+        let op = op.get_operation().deref(ctx);
+        for (idx, opd) in op.operands().enumerate() {
+            let ty = opd.get_type(ctx);
+            let ty_ref = ty.deref(ctx);
+            let Some(md_ty) = type_cast::<dyn MultiDimensionalType>(&*ty_ref) else {
+                return verify_err!(
+                    op.loc(),
+                    AllOperandsElementImplsTyErr::NotMultiDimensional {
+                        idx,
+                        ty: ty.disp(ctx).to_string(),
+                    }
+                );
+            };
+            let element_ty = md_ty.element_type();
+            if !type_impls::<I>(&*element_ty.deref(ctx)) {
+                return verify_err!(
+                    op.loc(),
+                    AllOperandsElementImplsTyErr::ElementNotImpl {
+                        idx,
+                        interface: core::any::type_name::<I>().to_string(),
+                        element_ty: element_ty.disp(ctx).to_string(),
+                    }
+                );
+            }
+        }
+        Ok(())
     }
 }
 

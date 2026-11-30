@@ -72,7 +72,7 @@ fn test_fold_and_dce() {
     //   and the extract out of bounds must stay.
     // - @test_dce: the unused tensor ops must be removed.
     // - @test_fold_transpose must store only constants, for a dense and a splat source.
-    // - @test_fold_max_min_*, @test_fold_arith_*, @test_fold_exp and @test_fold_reduce
+    // - @test_fold_max_min_*, @test_fold_arith_*, @test_fold_float_unary and @test_fold_reduce
     //   must store only constants, equal to the values that the lowering computes.
     let after_opts = optimize_module(ctx, parsed_op);
     expect_file!["resources/test_fold_and_dce.expect.plir"].assert_eq(&after_opts);
@@ -147,24 +147,44 @@ fn test_fold_and_dce() {
     check_binary_case(&jit, "test_fold_arith_i32", consts, &arith_i32());
     check_binary_case(&jit, "test_fold_arith_ui32", consts, &arith_ui32());
 
-    // The folded exponentials must be the values that the lowering computes,
-    // also for infinities, NaN and -0.0.
-    let exp = unsafe { lookup_fn::<extern "C" fn(*mut u8, *mut u8) -> ()>(&jit, "test_fold_exp") };
+    // Each folded elementwise unary float op must give the same values as its `f32`
+    // method in `unary_cases`, including for 0.0, -0.0, negative values, infinities and NaN.
+    let float_unary = unsafe {
+        lookup_fn::<extern "C" fn(*mut u8, *mut u8, *mut u8, *mut u8) -> ()>(
+            &jit,
+            "test_fold_float_unary",
+        )
+    };
     let mut exp_res = output_tensor::<f32>(&[8]).build_ir_descriptor();
     let mut splat_exp_res = output_tensor::<f64>(&[3]).build_ir_descriptor();
-    exp(exp_res.as_mut_ptr(), splat_exp_res.as_mut_ptr());
+    let mut log_res = output_tensor::<f32>(&[8]).build_ir_descriptor();
+    let mut sqrt_res = output_tensor::<f32>(&[8]).build_ir_descriptor();
+    float_unary(
+        exp_res.as_mut_ptr(),
+        splat_exp_res.as_mut_ptr(),
+        log_res.as_mut_ptr(),
+        sqrt_res.as_mut_ptr(),
+    );
     let (nan, inf) = (f32::NAN, f32::INFINITY);
-    let exp_input = [0.0f32, 1.0, -1.0, 10.0, -inf, inf, nan, -0.0];
-    for (x, actual) in exp_input
-        .iter()
-        .zip(unsafe { output_data::<f32>(&exp_res, 1) })
-    {
-        assert!(
-            actual.same(x.exp()),
-            "exp({x}): got {actual}, expected {}",
-            x.exp()
-        );
+    let unary_input = [0.0f32, 1.0, -1.0, 10.0, -inf, inf, nan, -0.0];
+    let unary_cases = [
+        ("exp", f32::exp as fn(f32) -> f32, &exp_res),
+        ("log", f32::ln, &log_res),
+        ("sqrt", f32::sqrt, &sqrt_res),
+    ];
+    for (name, f, res) in unary_cases {
+        for (x, actual) in unary_input
+            .iter()
+            .zip(unsafe { output_data::<f32>(res, 1) })
+        {
+            assert!(
+                actual.same(f(*x)),
+                "{name}({x}): got {actual}, expected {}",
+                f(*x)
+            );
+        }
     }
+    // A folded `exp` of an f64 splat must be a splat of `f64::exp`.
     assert_eq!(
         unsafe { output_data::<f64>(&splat_exp_res, 1) },
         [0.5f64.exp(); 3]

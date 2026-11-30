@@ -72,8 +72,9 @@ use crate::memref::{
     },
     ops::{
         AddOp, AllocOp, CopyOp, DeallocOp, DimOp, DivOp, ExpOp, GenerateOp, GetGlobalOp, GlobalOp,
-        LoadOp, MatMulOp as MemrefMatMulOp, MaxOp, MemrefCastOp, MinOp, MulOp as MemrefMulOp,
-        ReduceOp, ReshapeOp, SliceParam, StoreOp, SubOp, SubviewOp, TransposeOp, YieldOp,
+        LoadOp, LogOp, MatMulOp as MemrefMatMulOp, MaxOp, MemrefCastOp, MinOp,
+        MulOp as MemrefMulOp, ReduceOp, ReshapeOp, SliceParam, SqrtOp, StoreOp, SubOp, SubviewOp,
+        TransposeOp, YieldOp,
     },
     type_interfaces::{DenseElementTypeHandle, MultiDimensionalType, ShapedType},
     types::RankedMemrefType,
@@ -956,23 +957,42 @@ fn build_unary_intrinsic(ctx: &mut Context, base_name: &str, input: Value) -> Pt
     CallIntrinsicOp::new(ctx, intrinsic_name, func_ty, vec![input]).get_operation()
 }
 
-impl ElementWiseUnaryMemrefOpToCF for ExpOp {
-    fn build_llvm_op(&self) -> fn(&mut Context, Value, TypeHandle) -> Ptr<Operation> {
-        |ctx, input, _elem_ty| build_unary_intrinsic(ctx, "exp", input)
-    }
+/// Implement [ToCFDialect] for elementwise unary memref `$op`s,
+/// by lowering each element to a call to `llvm.$intrinsic.*`.
+macro_rules! impl_unary_intrinsic_to_cf {
+    ($($op:ty => $intrinsic:literal),+ $(,)?) => {
+        $(
+            impl ElementWiseUnaryMemrefOpToCF for $op {
+                fn build_llvm_op(&self) -> fn(&mut Context, Value, TypeHandle) -> Ptr<Operation> {
+                    |ctx, input, _elem_ty| build_unary_intrinsic(ctx, $intrinsic, input)
+                }
+            }
+
+            #[op_interface_impl]
+            impl ToCFDialect for $op {
+                fn rewrite(
+                    &self,
+                    ctx: &mut Context,
+                    rewriter: &mut DialectConversionRewriter,
+                    operands_info: &OperandsInfo,
+                ) -> Result<()> {
+                    <Self as ElementWiseUnaryMemrefOpToCF>::rewrite(
+                        self,
+                        ctx,
+                        rewriter,
+                        operands_info,
+                    )
+                }
+            }
+        )+
+    };
 }
 
-#[op_interface_impl]
-impl ToCFDialect for ExpOp {
-    fn rewrite(
-        &self,
-        ctx: &mut Context,
-        rewriter: &mut DialectConversionRewriter,
-        operands_info: &OperandsInfo,
-    ) -> Result<()> {
-        <Self as ElementWiseUnaryMemrefOpToCF>::rewrite(self, ctx, rewriter, operands_info)
-    }
-}
+impl_unary_intrinsic_to_cf!(
+    ExpOp => "exp",
+    LogOp => "log",
+    SqrtOp => "sqrt",
+);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReduceOpConversionErr {

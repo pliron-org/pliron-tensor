@@ -45,8 +45,8 @@ use crate::{
         op_interfaces::{ElementWiseBinaryTensorOpInterface, ElementWiseUnaryTensorOpInterface},
         ops::{
             AddOp, BatchMatMulOp, BroadcastOp, ConstantOp, DimOp, DivOp, ElementwiseCastOp, ExpOp,
-            ExtractOp, ExtractSliceOp, GenerateOp, InsertSliceOp, MatMulOp, MaxOp, MinOp, MulOp,
-            ReduceOp, ReshapeOp, SplatOp, SubOp, TransposeOp,
+            ExtractOp, ExtractSliceOp, GenerateOp, InsertSliceOp, LogOp, MatMulOp, MaxOp, MinOp,
+            MulOp, ReduceOp, ReshapeOp, SplatOp, SqrtOp, SubOp, TransposeOp,
         },
         types::RankedTensorType,
     },
@@ -71,6 +71,8 @@ impl_no_self_side_effects!(
     MaxOp,
     MinOp,
     ExpOp,
+    LogOp,
+    SqrtOp,
     ReduceOp,
     MatMulOp,
     BatchMatMulOp,
@@ -523,45 +525,73 @@ impl_binary_const_fold!(
     MinOp => BinaryOpKind::Min,
 );
 
-#[op_interface_impl]
-impl ConstFoldInterface for ExpOp {
-    fn check_fold(&self, ctx: &Context, operand_attrs: &[Option<AttrObj>]) -> Vec<Option<AttrObj>> {
-        let [input] = operand_attrs else {
-            panic!("ExpOp must have one operand");
-        };
-        let Some(input) = dense_operand(input) else {
-            // The input is not a constant.
-            return vec![None];
-        };
-        let Some(result_ty) = static_shaped_type(ctx, self.result_type(ctx)) else {
-            // The result shape is not static.
-            return vec![None];
-        };
-        let folded = fold_elementwise(ctx, result_ty, &[input], |elements| {
-            // Compute `exp` with [f32::exp] or [f64::exp].
-            let element = &*elements[0];
-            if let Some(value) = element.downcast_ref::<FPSingleAttr>() {
-                let result = single_to_f32(value.0).exp();
-                Some(Box::new(FPSingleAttr(f32_to_single(result))) as AttrObj)
-            } else if let Some(value) = element.downcast_ref::<FPDoubleAttr>() {
-                let result = double_to_f64(value.0).exp();
-                Some(Box::new(FPDoubleAttr(f64_to_double(result))) as AttrObj)
-            } else {
-                None
-            }
-        });
-        vec![folded.map(|folded| Box::new(folded) as AttrObj)]
-    }
-
-    fn fold_in_place(
-        &self,
-        ctx: &mut Context,
-        operand_attrs: &[Option<AttrObj>],
-        rewriter: &mut dyn Rewriter,
-    ) -> IRStatus {
-        self.fold_with_materialization(ctx, operand_attrs, rewriter)
-    }
+/// Fold an elementwise unary float op.
+fn fold_float_unary(
+    ctx: &Context,
+    f32_fn: fn(f32) -> f32,
+    f64_fn: fn(f64) -> f64,
+    result_ty: TypeHandle,
+    operand_attrs: &[Option<AttrObj>],
+) -> Option<AttrObj> {
+    let [input] = operand_attrs else {
+        panic!("An elementwise unary op must have one operand");
+    };
+    let input = dense_operand(input)?;
+    let result_ty = static_shaped_type(ctx, result_ty)?;
+    let folded = fold_elementwise(ctx, result_ty, &[input], |elements| {
+        let element = &*elements[0];
+        if let Some(value) = element.downcast_ref::<FPSingleAttr>() {
+            let result = f32_fn(single_to_f32(value.0));
+            Some(Box::new(FPSingleAttr(f32_to_single(result))) as AttrObj)
+        } else if let Some(value) = element.downcast_ref::<FPDoubleAttr>() {
+            let result = f64_fn(double_to_f64(value.0));
+            Some(Box::new(FPDoubleAttr(f64_to_double(result))) as AttrObj)
+        } else {
+            None
+        }
+    })?;
+    Some(Box::new(folded))
 }
+
+/// Implement [ConstFoldInterface] for elementwise unary float `$op`s,
+/// folding with `f32::$method` and `f64::$method`.
+macro_rules! impl_float_unary_const_fold {
+    ($($op:ty => $method:ident),+ $(,)?) => {
+        $(
+            #[op_interface_impl]
+            impl ConstFoldInterface for $op {
+                fn check_fold(
+                    &self,
+                    ctx: &Context,
+                    operand_attrs: &[Option<AttrObj>],
+                ) -> Vec<Option<AttrObj>> {
+                    vec![fold_float_unary(
+                        ctx,
+                        f32::$method,
+                        f64::$method,
+                        self.result_type(ctx),
+                        operand_attrs,
+                    )]
+                }
+
+                fn fold_in_place(
+                    &self,
+                    ctx: &mut Context,
+                    operand_attrs: &[Option<AttrObj>],
+                    rewriter: &mut dyn Rewriter,
+                ) -> IRStatus {
+                    self.fold_with_materialization(ctx, operand_attrs, rewriter)
+                }
+            }
+        )+
+    };
+}
+
+impl_float_unary_const_fold!(
+    ExpOp => exp,
+    LogOp => ln,
+    SqrtOp => sqrt,
+);
 
 /// Fold `reduce` with the constant operands `operand_attrs`.
 ///

@@ -92,6 +92,13 @@ impl TestElement for f32 {
     }
 }
 
+impl TestElement for f64 {
+    fn same(self, other: Self) -> bool {
+        // Bitwise equality. NaNs always compare equal.
+        (self.is_nan() && other.is_nan()) || self.to_bits() == other.to_bits()
+    }
+}
+
 /// bf16 value, as its raw bits.
 #[derive(Clone, Copy, Debug)]
 #[repr(transparent)]

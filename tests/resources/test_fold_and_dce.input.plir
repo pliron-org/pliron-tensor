@@ -163,11 +163,15 @@ builtin.module @test_module {
         llvm.store *div_p <- div;
         llvm.return
     };
-    llvm.func @test_fold_exp: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
-      ^entry(exp_p: llvm.ptr(0), splat_exp_p: llvm.ptr(0)):
+    llvm.func @test_fold_float_unary: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0), llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+      ^entry(exp_p: llvm.ptr(0), splat_exp_p: llvm.ptr(0), log_p: llvm.ptr(0), sqrt_p: llvm.ptr(0)):
         c = tensor.constant !outlined : tensor.ranked<8:builtin.fp32> !125;
         e = tensor.exp c : tensor.ranked<8:builtin.fp32>;
         llvm.store *exp_p <- e;
+        l = tensor.log c : tensor.ranked<8:builtin.fp32>;
+        llvm.store *log_p <- l;
+        s = tensor.sqrt c : tensor.ranked<8:builtin.fp32>;
+        llvm.store *sqrt_p <- s;
         halves = tensor.constant !outlined : tensor.ranked<3:builtin.fp64> !126;
         splat_e = tensor.exp halves : tensor.ranked<3:builtin.fp64>;
         llvm.store *splat_exp_p <- splat_e;

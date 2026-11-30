@@ -76,8 +76,8 @@ use crate::{
         ops::{
             AddOp, BatchMatMulOp, BroadcastOp, ConstantOp, DimOp, DivOp, ElementwiseCastOp, ExpOp,
             ExtractOp, ExtractSliceOp as TensorExtractSliceOp, GenerateOp,
-            InsertSliceOp as TensorInsertSliceOp, MatMulOp, MaxOp, MinOp, MulOp, ReduceOp,
-            ReshapeOp as TensorReshapeOp, SplatOp, SubOp, TransposeOp as TensorTransposeOp,
+            InsertSliceOp as TensorInsertSliceOp, LogOp, MatMulOp, MaxOp, MinOp, MulOp, ReduceOp,
+            ReshapeOp as TensorReshapeOp, SplatOp, SqrtOp, SubOp, TransposeOp as TensorTransposeOp,
         },
         types::RankedTensorType,
     },
@@ -953,6 +953,18 @@ impl ElementWiseUnaryTensorOpToMemref for ExpOp {
     }
 }
 
+impl ElementWiseUnaryTensorOpToMemref for LogOp {
+    fn build_memref_op(&self, ctx: &mut Context, res: Value, input: Value) -> Ptr<Operation> {
+        memref::ops::LogOp::new(ctx, res, input).get_operation()
+    }
+}
+
+impl ElementWiseUnaryTensorOpToMemref for SqrtOp {
+    fn build_memref_op(&self, ctx: &mut Context, res: Value, input: Value) -> Ptr<Operation> {
+        memref::ops::SqrtOp::new(ctx, res, input).get_operation()
+    }
+}
+
 macro_rules! impl_non_aliasing_bufferizable {
     ($op_ty:ty, $to_memref:ident) => {
         #[op_interface_impl]
@@ -989,6 +1001,8 @@ impl_non_aliasing_bufferizable!(DivOp, ElementWiseBinaryTensorOpToMemref);
 impl_non_aliasing_bufferizable!(MaxOp, ElementWiseBinaryTensorOpToMemref);
 impl_non_aliasing_bufferizable!(MinOp, ElementWiseBinaryTensorOpToMemref);
 impl_non_aliasing_bufferizable!(ExpOp, ElementWiseUnaryTensorOpToMemref);
+impl_non_aliasing_bufferizable!(LogOp, ElementWiseUnaryTensorOpToMemref);
+impl_non_aliasing_bufferizable!(SqrtOp, ElementWiseUnaryTensorOpToMemref);
 
 /// Allow [pliron_llvm::ops::LoadOp] to participate in bufferization when it
 /// loads a tensor value — the rewrite converts the result type to memref.

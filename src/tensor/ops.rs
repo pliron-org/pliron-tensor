@@ -40,7 +40,7 @@ use pliron::{
     parsable::{self, IntoParseResult, Parsable},
     printable::{self, ListSeparator, Printable},
     result::Result,
-    r#type::{TypeHandle, Typed, TypedHandle, type_impls},
+    r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
     verify_err, verify_error,
 };
@@ -51,8 +51,8 @@ use crate::memref::{
     attributes::ShapedTypeHandle,
     layout::permute,
     op_interfaces::{
-        CompatibleShapesOp, DynamicDimensionOperandsOp, GenerateOpInterface, ReductionOpInterface,
-        ReshapeOpInterface, TransposeOpInterface,
+        AllOperandsElementImplsTy, CompatibleShapesOp, DynamicDimensionOperandsOp,
+        GenerateOpInterface, ReductionOpInterface, ReshapeOpInterface, TransposeOpInterface,
     },
     ops::{SliceParam, YieldOp},
     type_interfaces::{MultiDimensionalType, ShapedType},
@@ -876,55 +876,56 @@ impl MinOp {
     }
 }
 
-/// Elementwise base-e exponential of a tensor with a float element type.
-///
-/// ## Operand(s)
-/// | operand | description |
-/// |-----|-------|
-/// | `input` | The input tensor. |
-///
-/// ## Result(s)
-/// | result | description |
-/// |-----|-------|
-/// | `result` | The resulting tensor, with the same type as `input`. |
-#[pliron_op(
-    name = "tensor.exp",
-    format = "$0 ` : ` type($0)",
-    interfaces = [
-        OneResultInterface,
-        ElementWiseUnaryTensorOpInterface,
-        NResultsInterface<1>,
-        OneOpdInterface,
-        AllResultsOfType<RankedTensorType>,
-        AllOperandsOfType<RankedTensorType>,
-        CompatibleShapesOp<RankedTensorType>,
-    ],
-)]
-pub struct ExpOp;
-
-#[derive(Debug, thiserror::Error)]
-pub enum ExpOpVerifyErr {
-    #[error("tensor.exp needs a float element type, but has {0}")]
-    NotFloat(String),
+/// Define an elementwise unary tensor op on float element types.
+macro_rules! float_unary_tensor_op {
+    ($(#[$doc:meta])* $name:literal, $op:ident) => {
+        $(#[$doc])*
+        ///
+        /// ## Operand(s)
+        /// | operand | description |
+        /// |-----|-------|
+        /// | `input` | The input tensor. |
+        ///
+        /// ## Result(s)
+        /// | result | description |
+        /// |-----|-------|
+        /// | `result` | The resulting tensor, with the same type as `input`. |
+        #[pliron_op(
+            name = $name,
+            format = "$0 ` : ` type($0)",
+            interfaces = [
+                OneResultInterface,
+                ElementWiseUnaryTensorOpInterface,
+                NResultsInterface<1>,
+                OneOpdInterface,
+                AllResultsOfType<RankedTensorType>,
+                AllOperandsOfType<RankedTensorType>,
+                CompatibleShapesOp<RankedTensorType>,
+                AllOperandsElementImplsTy<dyn FloatTypeInterface>,
+            ],
+            verifier = "succ"
+        )]
+        pub struct $op;
+    };
 }
 
-impl Verify for ExpOp {
-    fn verify(&self, ctx: &Context) -> Result<()> {
-        let ty = self.operand_type(ctx);
-        let element_ty = ty
-            .deref(ctx)
-            .downcast_ref::<RankedTensorType>()
-            .expect("AllOperandsOfType<RankedTensorType> ensures a ranked tensor")
-            .element_type();
-        if !type_impls::<dyn FloatTypeInterface>(&*element_ty.deref(ctx)) {
-            return verify_err!(
-                self.loc(ctx),
-                ExpOpVerifyErr::NotFloat(element_ty.disp(ctx).to_string())
-            );
-        }
-        Ok(())
-    }
-}
+float_unary_tensor_op!(
+    /// Elementwise base-e exponential of a float tensor.
+    "tensor.exp",
+    ExpOp
+);
+
+float_unary_tensor_op!(
+    /// Elementwise natural logarithm of a float tensor.
+    "tensor.log",
+    LogOp
+);
+
+float_unary_tensor_op!(
+    /// Elementwise square root of a float tensor.
+    "tensor.sqrt",
+    SqrtOp
+);
 
 /// [Reduction](ReductionOpInterface) of a tensor into an accumulator tensor.
 ///

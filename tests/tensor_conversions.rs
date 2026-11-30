@@ -1130,16 +1130,18 @@ fn test_tensor_dim() {
     }
 }
 
-/// `tensor.exp` and `tensor.reduce`, through bufferization and the lowering to LLVM.
+/// Elementwise unary float ops and `tensor.reduce`,
+/// through bufferization and the lowering to LLVM.
 #[test]
-fn test_exp_and_reduce() {
+fn test_float_unary_and_reduce() {
     let ctx = &mut Context::new();
-    let input_ir = include_str!("resources/test_exp_and_reduce.input.plir");
+    let input_ir = include_str!("resources/test_float_unary_and_reduce.input.plir");
     let (jit, after_bufferization) = compile_and_jit(ctx, &mut MallocFreeTMM, input_ir);
-    expect_file!["resources/test_exp_and_reduce.expect.plir"].assert_eq(&after_bufferization);
+    expect_file!["resources/test_float_unary_and_reduce.expect.plir"]
+        .assert_eq(&after_bufferization);
 
-    // tensor.exp must give the same values as the exponential of the Rust library,
-    // also for infinities, NaN and -0.0.
+    // tensor.exp must give the same values as `f32::exp`, including for -0.0,
+    // infinities and NaN.
     let (nan, inf) = (f32::NAN, f32::INFINITY);
     let exp_input = [0.0f32, 1.0, -1.0, 10.0, -inf, inf, nan, -0.0];
     let exp_descr = input_tensor(&[8], &exp_input).build_ir_descriptor();
@@ -1172,6 +1174,37 @@ fn test_exp_and_reduce() {
     exp_twice(exp_descr.as_ptr(), exp_output.as_mut_ptr());
     let expected: Vec<f64> = exp_input.iter().map(|x| x.exp().exp()).collect();
     assert_eq!(unsafe { output_data::<f64>(&exp_output, 2) }, expected);
+
+    // tensor.log must give the same values as `f32::ln`, including for 0.0, -0.0,
+    // negative values, infinities and NaN.
+    let log_input = [0.0f32, 1.0, -1.0, 10.0, -inf, inf, nan, -0.0];
+    let log_descr = input_tensor(&[8], &log_input).build_ir_descriptor();
+    let mut log_output = output_tensor::<f32>(&[8]).build_ir_descriptor();
+    let log_f32 =
+        unsafe { lookup_fn::<extern "C" fn(*const u8, *mut u8) -> ()>(&jit, "test_log_f32") };
+    log_f32(log_descr.as_ptr(), log_output.as_mut_ptr());
+    let actual = unsafe { output_data::<f32>(&log_output, 1) };
+    for (x, a) in log_input.iter().zip(actual) {
+        assert!(a.same(x.ln()), "log({x}): got {a}, expected {}", x.ln());
+    }
+
+    // tensor.sqrt with a dynamic dimension must give the same values as `f64::sqrt`,
+    // including for -0.0 and negative values.
+    let sqrt_input = [-4.0f64, -0.0, 0.0, 0.25, 2.0, 9.0];
+    let sqrt_descr = input_tensor(&[3, 2], &sqrt_input).build_ir_descriptor();
+    let mut sqrt_output = output_tensor::<f64>(&[3, 2]).build_ir_descriptor();
+    let sqrt_f64 = unsafe {
+        lookup_fn::<extern "C" fn(*const u8, *mut u8) -> ()>(&jit, "test_sqrt_f64_dynamic")
+    };
+    sqrt_f64(sqrt_descr.as_ptr(), sqrt_output.as_mut_ptr());
+    let actual = unsafe { output_data::<f64>(&sqrt_output, 2) };
+    for (x, a) in sqrt_input.iter().zip(actual) {
+        assert!(
+            a.same(x.sqrt()),
+            "sqrt({x}): got {a}, expected {}",
+            x.sqrt()
+        );
+    }
 
     // Each reduction kind must combine the initial value and the input elements
     // that map to each accumulator element.

@@ -44,7 +44,7 @@ use pliron::{
     printable::{self, ListSeparator, Printable},
     result::Result,
     symbol_table::SymbolTableCollection,
-    r#type::{TypeHandle, Typed, TypedHandle, type_impls},
+    r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
     verify_err, verify_error,
 };
@@ -60,9 +60,9 @@ use crate::memref::{
     },
     layout::{is_cast_compatible, permute, subview_layout, transpose_layout},
     op_interfaces::{
-        CompatibleShapesOp, DynamicDimensionOperandsOp, ElementWiseBinaryMemrefOpInterface,
-        ElementWiseUnaryMemrefOpInterface, GenerateOpInterface, ReductionOpInterface,
-        ReshapeOpInterface, TransposeOpInterface,
+        AllOperandsElementImplsTy, CompatibleShapesOp, DynamicDimensionOperandsOp,
+        ElementWiseBinaryMemrefOpInterface, ElementWiseUnaryMemrefOpInterface, GenerateOpInterface,
+        ReductionOpInterface, ReshapeOpInterface, TransposeOpInterface,
     },
     type_interfaces::{MultiDimensionalType, ShapedType},
     types::RankedMemrefType,
@@ -758,50 +758,54 @@ pub struct MaxOp;
 )]
 pub struct MinOp;
 
-/// Elementwise base-e exponential of a memref with a float element type.
-///
-/// ## Operand(s)
-/// | operand | description |
-/// |-----|-------|
-/// | `res` | The memref where the result will be stored. |
-/// | `input` | The input memref. |
-#[pliron_op(
-    name = "memref.exp",
-    format = "$0 ` <- exp(` $1 `)`",
-    interfaces = [
-        NResultsInterface<0>,
-        NOpdsInterface<2>,
-        AllOperandsOfType<RankedMemrefType>,
-        CompatibleShapesOp<RankedMemrefType>,
-        AllResultsOfType<RankedMemrefType>,
-        ElementWiseUnaryMemrefOpInterface,
-    ],
-)]
-pub struct ExpOp;
-
-#[derive(Debug, thiserror::Error)]
-pub enum ExpOpVerifyErr {
-    #[error("memref.exp needs a float element type, but has {0}")]
-    NotFloat(String),
+/// Define an elementwise unary memref op on float element types.
+macro_rules! float_unary_memref_op {
+    ($(#[$doc:meta])* $name:literal, $format:literal, $op:ident) => {
+        $(#[$doc])*
+        ///
+        /// ## Operand(s)
+        /// | operand | description |
+        /// |-----|-------|
+        /// | `res` | The memref where the result will be stored. |
+        /// | `input` | The input memref. |
+        #[pliron_op(
+            name = $name,
+            format = $format,
+            interfaces = [
+                NResultsInterface<0>,
+                NOpdsInterface<2>,
+                AllOperandsOfType<RankedMemrefType>,
+                CompatibleShapesOp<RankedMemrefType>,
+                AllResultsOfType<RankedMemrefType>,
+                ElementWiseUnaryMemrefOpInterface,
+                AllOperandsElementImplsTy<dyn FloatTypeInterface>,
+            ],
+            verifier = "succ"
+        )]
+        pub struct $op;
+    };
 }
 
-impl Verify for ExpOp {
-    fn verify(&self, ctx: &Context) -> Result<()> {
-        let ty = self.get_input_memref(ctx).get_type(ctx);
-        let element_ty = ty
-            .deref(ctx)
-            .downcast_ref::<RankedMemrefType>()
-            .expect("AllOperandsOfType<RankedMemrefType> ensures a ranked memref")
-            .element_type();
-        if !type_impls::<dyn FloatTypeInterface>(&*element_ty.deref(ctx)) {
-            return verify_err!(
-                self.loc(ctx),
-                ExpOpVerifyErr::NotFloat(element_ty.disp(ctx).to_string())
-            );
-        }
-        Ok(())
-    }
-}
+float_unary_memref_op!(
+    /// Elementwise base-e exponential of a float memref.
+    "memref.exp",
+    "$0 ` <- exp(` $1 `)`",
+    ExpOp
+);
+
+float_unary_memref_op!(
+    /// Elementwise natural logarithm of a float memref.
+    "memref.log",
+    "$0 ` <- log(` $1 `)`",
+    LogOp
+);
+
+float_unary_memref_op!(
+    /// Elementwise square root of a float memref.
+    "memref.sqrt",
+    "$0 ` <- sqrt(` $1 `)`",
+    SqrtOp
+);
 
 /// [Reduction](ReductionOpInterface) of a memref into an accumulator memref.
 ///

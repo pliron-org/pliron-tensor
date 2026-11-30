@@ -26,6 +26,8 @@ builtin.module @test_module {
         f = memref.alloc : memref.ranked<2 x 3 : builtin.fp32>;
         g = memref.alloc : memref.ranked<2 x 3 : builtin.fp32>;
         memref.exp g <- exp(f);
+        memref.log g <- log(f);
+        memref.sqrt g <- sqrt(f);
         row_sums = memref.alloc : memref.ranked<2 x 1 : builtin.integer i64>;
         memref.reduce <Sum> [1] a into row_sums;
 
