@@ -11,7 +11,7 @@ use pliron::{
             OneOpdInterface, OneResultInterface, OperandSegmentInterface,
             SingleBlockRegionInterface,
         },
-        ops::FuncOp,
+        ops::{ConstantOp as BuiltinConstantOp, FuncOp},
         type_interfaces::FloatTypeInterface,
         type_interfaces::FunctionTypeInterface,
         types::{FunctionType, IntegerType},
@@ -265,6 +265,22 @@ fn create_constant_global(
 /// memref.global private constant @__constant_2x2x... : memref<2x2xi32>
 /// %c = memref.get_global @__constant_2x2x... : memref<2x2xi32>
 /// ```
+///
+/// A splat constant bufferizes to a new writable buffer filled with its element.
+///
+/// ```text
+/// %z = tensor.constant splat 0.0 : tensor<4x8xf32>
+/// ```
+///
+/// becomes:
+///
+/// ```text
+/// %zero = builtin.constant 0.0 : f32
+/// %z = memref.alloc() : memref<4x8xf32>
+/// memref.generate %z {
+///   ^bb0(%i, %j): memref.yield %zero
+/// }
+/// ```
 #[op_interface_impl]
 impl BufferizableOpInterface for ConstantOp {
     fn operand_bufferizes_to_memory_read(&self, _ctx: &Context, _opd: Use<Value>) -> bool {
@@ -279,9 +295,10 @@ impl BufferizableOpInterface for ConstantOp {
         vec![]
     }
 
-    fn is_writable(&self, _ctx: &Context, _value: Value) -> bool {
-        // Constant storage isn't writable
-        false
+    fn is_writable(&self, ctx: &Context, _value: Value) -> bool {
+        // While a general constant becomes a non-writable global,
+        // a splat bufferizes to a new writable buffer.
+        self.value(ctx).is_splat(ctx)
     }
 
     fn rewrite(
@@ -292,6 +309,27 @@ impl BufferizableOpInterface for ConstantOp {
         _operands_info: &OperandsInfo,
     ) -> Result<()> {
         let memref_ty = tensor_type_to_memref_type(self.get_result(ctx).get_type(ctx), ctx)?;
+        if self.value(ctx).is_splat(ctx) {
+            let element = {
+                let value = self.value(ctx);
+                value
+                    .element_type(ctx)
+                    .deref(ctx)
+                    .element_attr(ctx, value.element_data(ctx, 0))
+            };
+            let element = BuiltinConstantOp::new(ctx, element);
+            rewriter.append_op(ctx, &element);
+            let alloc = alloc_filled_buffer(
+                ctx,
+                rewriter,
+                bufferizer_state,
+                memref_ty,
+                vec![],
+                element.get_result(ctx),
+            )?;
+            rewriter.replace_operation(ctx, self.get_operation(), alloc);
+            return Ok(());
+        }
         // `take_value` here makes `self` incorrect, but we delete `self` right after.
         let mut value = self.take_value(ctx);
         value.set_type(ctx, memref_ty.into())?;
@@ -547,22 +585,43 @@ impl BufferizableOpInterface for SplatOp {
         _operands_info: &OperandsInfo,
     ) -> Result<()> {
         let result_ty = tensor_type_to_memref_type(self.get_result(ctx).get_type(ctx), ctx)?;
-        let alloc = bufferizer_state.tmm.create_memref_alloc(
+        let dynamic_dimensions = self.get_dynamic_dimensions(ctx);
+        let value = self.value(ctx);
+        let alloc = alloc_filled_buffer(
             ctx,
+            rewriter,
+            bufferizer_state,
             result_ty,
-            self.get_dynamic_dimensions(ctx),
+            dynamic_dimensions,
+            value,
         )?;
-        rewriter.append_operation(ctx, alloc.get_operation());
-        let generate = memref::ops::GenerateOp::new(
-            ctx,
-            alloc.get_result(ctx),
-            |_ctx, value, _inserter, _indices| value,
-            self.value(ctx),
-        );
-        rewriter.append_op(ctx, &generate);
-        rewriter.replace_operation(ctx, self.get_operation(), alloc.get_operation());
+        rewriter.replace_operation(ctx, self.get_operation(), alloc);
         Ok(())
     }
+}
+
+/// Allocate a new buffer of `memref_ty`, with `dynamic_dimensions`,
+/// and fill it with the scalar `value`.
+fn alloc_filled_buffer(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    bufferizer_state: &mut BufferizerState,
+    memref_ty: TypedHandle<RankedMemrefType>,
+    dynamic_dimensions: Vec<Value>,
+    value: Value,
+) -> Result<Ptr<Operation>> {
+    let alloc = bufferizer_state
+        .tmm
+        .create_memref_alloc(ctx, memref_ty, dynamic_dimensions)?;
+    rewriter.append_operation(ctx, alloc.get_operation());
+    let generate = memref::ops::GenerateOp::new(
+        ctx,
+        alloc.get_result(ctx),
+        |_ctx, value, _inserter, _indices| value,
+        value,
+    );
+    rewriter.append_op(ctx, &generate);
+    Ok(alloc.get_operation())
 }
 
 /// Lowers an element-wise cast to an allocation and a generated loop of scalar

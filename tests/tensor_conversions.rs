@@ -787,9 +787,10 @@ fn test_constant_from_rust() {
 
     let (llvm_ctx, llvm_ir, after_bufferization) = compile(ctx, &mut MallocFreeTMM, input_ir);
 
-    // - Each constant gets its own `memref.global`
+    // - Each non-splat constant gets its own `memref.global`
     // - The accumulator of the matmul is written in place
     // - The constant's buffer is read-only, so its bufferization is not in-place.
+    // - Each splat constant gets a new writable buffer filled with its element.
     expect_file!["resources/test_constant_from_rust.expect.plir"].assert_eq(&after_bufferization);
 
     expect_file!["resources/test_constant_from_rust.expect.ll"].assert_eq(&llvm_ir.to_string());
@@ -845,13 +846,24 @@ fn test_constant_from_rust() {
         );
     }
 
-    let splat = unsafe { lookup_fn::<extern "C" fn(*mut u8) -> ()>(&jit, "test_constant_splat") };
-    let mut splat_res_ir_descr = output_tensor::<f64>(&[4, 4]).build_ir_descriptor();
-    splat(splat_res_ir_descr.as_mut_ptr());
-    assert_eq!(
-        unsafe { output_data::<f64>(&splat_res_ir_descr, 2) },
-        [1.0f64; 16]
-    );
+    // The reduction writes to its splat accumulator, so each call must start from a
+    // new buffer of zeros, and repeated calls must give the same result.
+    let splat =
+        unsafe { lookup_fn::<extern "C" fn(*mut u8, *mut u8) -> ()>(&jit, "test_constant_splat") };
+    for call in 0..2 {
+        let mut splat_res_ir_descr = output_tensor::<f64>(&[4, 4]).build_ir_descriptor();
+        let mut sums_ir_descr = output_tensor::<f64>(&[4, 1]).build_ir_descriptor();
+        splat(splat_res_ir_descr.as_mut_ptr(), sums_ir_descr.as_mut_ptr());
+        assert_eq!(
+            unsafe { output_data::<f64>(&splat_res_ir_descr, 2) },
+            [1.0f64; 16]
+        );
+        assert_eq!(
+            unsafe { output_data::<f64>(&sums_ir_descr, 2) },
+            [4.0f64; 4],
+            "call {call} of test_constant_splat reused the accumulator of an earlier call"
+        );
+    }
 }
 
 /// Layout inference, cast insertion, and the copy before `tensor.reshape`.

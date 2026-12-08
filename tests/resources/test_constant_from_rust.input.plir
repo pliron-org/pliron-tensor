@@ -25,10 +25,13 @@ builtin.module @test_module {
         llvm.store *res_p <- res;
         llvm.return
     };
-    llvm.func @test_constant_splat: llvm.func <llvm.void (llvm.ptr(0)) variadic = false> [] {
-      ^entry(res_p: llvm.ptr(0)):
+    llvm.func @test_constant_splat: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+      ^entry(res_p: llvm.ptr(0), sums_p: llvm.ptr(0)):
         ones = tensor.constant !outlined : tensor.ranked<4x4:builtin.fp64> !103;
         llvm.store *res_p <- ones;
+        zeros = tensor.constant !outlined : tensor.ranked<4x1:builtin.fp64> !104;
+        sums = tensor.reduce <Sum> [1] ones, zeros : tensor.ranked<4x1:builtin.fp64>;
+        llvm.store *sums_p <- sums;
         llvm.return
     }
 }
@@ -38,3 +41,4 @@ outlined_attributes:
 !101 = [tensor_constant_value = memref.dense_elements <tensor.ranked<2x3:builtin.fp64> = [1, 2, 3, 4, 5, 6]>]
 !102 = [tensor_constant_value = memref.dense_elements <tensor.ranked<2x2:builtin.integer i64> = [10, 20, 30, 40]>]
 !103 = [tensor_constant_value = memref.dense_elements <tensor.ranked<4x4:builtin.fp64> = splat 1>]
+!104 = [tensor_constant_value = memref.dense_elements <tensor.ranked<4x1:builtin.fp64> = splat 0>]
