@@ -3,6 +3,8 @@
 
 //! Type interfaces for the memref dialect.
 
+use std::cell::Ref;
+
 use pliron::{
     attribute::Attribute,
     builtin::attr_interfaces::TypedAttrInterface,
@@ -13,7 +15,8 @@ use pliron::{
     parsable::{Parsable, StateStream},
     printable::Printable,
     result::Result,
-    r#type::{Type, TypeHandle, TypeInterfaceHandle, type_cast, type_impls},
+    r#type::{Type, TypeHandle, TypeInterfaceHandle, Typed, type_cast, type_impls},
+    value::Value,
     verify_err_noloc,
 };
 
@@ -126,6 +129,13 @@ pub trait ShapedType: MultiDimensionalType {
     {
         Ok(())
     }
+}
+
+/// Unwrap `value`'s [ShapedType].
+pub(crate) fn expect_shaped_type(ctx: &Context, value: Value) -> Ref<'_, dyn ShapedType> {
+    Ref::map(value.get_type(ctx).deref(ctx), |ty| {
+        type_cast::<dyn ShapedType>(ty).expect("expected a shaped type")
+    })
 }
 
 /// The type of an element in a [DenseElementsAttr](crate::memref::attributes::DenseElementsAttr).

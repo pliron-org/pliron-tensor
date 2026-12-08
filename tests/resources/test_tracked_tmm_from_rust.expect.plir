@@ -7,9 +7,9 @@ builtin.module @test_module
       ^entry_block2v1(arg1_p_v0: llvm.ptr (0), arg2_p_v1: llvm.ptr (0), res_p_v2: llvm.ptr (0)) !0:
         arg1_v3 = llvm.load arg1_p_v0  : memref.ranked <4x4 : builtin.integer i64> !1;
         arg2_v4 = llvm.load arg2_p_v1  : memref.ranked <4x4 : builtin.integer i64> !2;
-        res_v24 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <4x4 : builtin.integer i64> !3;
-        memref.add res_v24 <- arg1_v3 + arg2_v4;
-        llvm.store *res_p_v2 <- res_v24 ;
+        res_v33 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <4x4 : builtin.integer i64> !3;
+        memref.add res_v33 <- arg1_v3 + arg2_v4;
+        llvm.store *res_p_v2 <- res_v33 ;
         llvm.return 
     };
     llvm.func @test_tensor_complex_tracked: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
@@ -19,14 +19,14 @@ builtin.module @test_module
         arg1_v10 = llvm.load arg1_p_v6  : memref.ranked <4x4 : builtin.integer i64> !5;
         arg2_v11 = llvm.load arg2_p_v7  : memref.ranked <4x4 : builtin.integer i64> !6;
         arg3_v12 = llvm.load arg3_p_v8  : memref.ranked <4x4 : builtin.integer i64> !7;
-        mat_v25 = memref.matmul arg1_v10, arg2_v11, arg3_v12 : memref.ranked <4x4 : builtin.integer i64> !8;
-        sum_v26 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <4x4 : builtin.integer i64> !9;
-        memref.add sum_v26 <- mat_v25 + arg1_v10;
-        diff_v27 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <4x4 : builtin.integer i64> !10;
-        memref.sub diff_v27 <- sum_v26 - arg2_v11;
-        res_v28 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <4x4 : builtin.integer i64> !11;
-        memref.mul res_v28 <- diff_v27 * arg1_v10;
-        llvm.store *res_p_v9 <- res_v28 ;
+        mat_v34 = memref.matmul arg1_v10, arg2_v11, arg3_v12 : memref.ranked <4x4 : builtin.integer i64> !8;
+        sum_v35 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <4x4 : builtin.integer i64> !9;
+        memref.add sum_v35 <- mat_v34 + arg1_v10;
+        diff_v36 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <4x4 : builtin.integer i64> !10;
+        memref.sub diff_v36 <- sum_v35 - arg2_v11;
+        res_v37 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <4x4 : builtin.integer i64> !11;
+        memref.mul res_v37 <- diff_v36 * arg1_v10;
+        llvm.store *res_p_v9 <- res_v37 ;
         llvm.return 
     };
     llvm.func @test_tensor_add_dynamic_tracked: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
@@ -35,13 +35,50 @@ builtin.module @test_module
       ^entry_block4v1(arg1_p_v17: llvm.ptr (0), arg2_p_v18: llvm.ptr (0), res_p_v19: llvm.ptr (0)) !12:
         arg1_v20 = llvm.load arg1_p_v17  : memref.ranked <?x4 : builtin.integer i64> !13;
         arg2_v21 = llvm.load arg2_p_v18  : memref.ranked <?x4 : builtin.integer i64> !14;
-        v29 = index.constant <index.constant 0> : index.index ;
-        v30 = memref.dim arg1_v20, v29 : index.index ;
-        sum_v31 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [v30] : memref.ranked <?x4 : builtin.integer i64> !15;
-        memref.add sum_v31 <- arg1_v20 + arg2_v21;
-        res_v32 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [v30] : memref.ranked <?x4 : builtin.integer i64> !16;
-        memref.add res_v32 <- sum_v31 + arg1_v20;
-        llvm.store *res_p_v19 <- res_v32 ;
+        v38 = index.constant <index.constant 0> : index.index ;
+        v39 = memref.dim arg1_v20, v38 : index.index ;
+        sum_v40 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [v39] : memref.ranked <?x4 : builtin.integer i64> !15;
+        memref.add sum_v40 <- arg1_v20 + arg2_v21;
+        res_v41 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [v39] : memref.ranked <?x4 : builtin.integer i64> !16;
+        memref.add res_v41 <- sum_v40 + arg1_v20;
+        llvm.store *res_p_v19 <- res_v41 ;
+        llvm.return 
+    };
+    llvm.func @test_conv_tracked: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
+      [] 
+    {
+      ^entry_block5v1(input_p_v24: llvm.ptr (0), filter_p_v25: llvm.ptr (0), accum_p_v26: llvm.ptr (0), out_p_v27: llvm.ptr (0)) !17:
+        input_v28 = llvm.load input_p_v24  : memref.ranked <1x1x3 : builtin.integer i64> !18;
+        filter_v29 = llvm.load filter_p_v25  : memref.ranked <1x1x3 : builtin.integer i64> !19;
+        accum_v30 = llvm.load accum_p_v26  : memref.ranked <1x1x2 : builtin.integer i64> !20;
+        fv_v42 = memref.subview filter_v29 [0, 0, 1] [1, 1, 2] [1, 1, 1] : memref.ranked <1x1x2 : builtin.integer i64, strided<[3, 3, 1], offset: 1>> !21;
+        v43 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <1x1x2 : builtin.integer i64>;
+        memref.copy v43 <- fv_v42;
+        v44 = memref.reshape v43 : memref.ranked <1x2 : builtin.integer i64>;
+        v45 = memref.reshape accum_v30 : memref.ranked <1x1x2 : builtin.integer i64>;
+        v46 = memref.tracked_alloc [tmm : <tracked-tmm>] dyn_dims [] : memref.ranked <1x2x2 : builtin.integer i64>;
+        v47 = memref.reshape v46 : memref.ranked <2x2 : builtin.integer i64>;
+        v48 = index.constant <index.constant 0> : index.index ;
+        v49 = index.constant <index.constant 1> : index.index ;
+        v50 = index.constant <index.constant 1> : index.index ;
+        cf.nd_for [v48] to [v50] step [v49] 
+        {
+          ^entry_block6v1(v51: index.index ):
+            memref.generate v46
+            {
+              ^entry_block7v1(v52: index.index , v53: index.index , v54: index.index ):
+                v55 = index.add v54, v53 : index.index ;
+                v56 = memref.load input_v28[v51, v52, v55] : builtin.integer i64;
+                memref.yield v56
+            };
+            v57 = memref.subview v45 [v51, 0, 0] [1, 1, 2] [1, 1, 1] drop [0] : memref.ranked <1x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
+            v58 = memref.matmul v44, v47, v57 : memref.ranked <1x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
+            cf.yield 
+        }
+;
+        memref.tracked_dealloc [tmm : <tracked-tmm>] : v46;
+        memref.tracked_dealloc [tmm : <tracked-tmm>] : v43;
+        llvm.store *out_p_v27 <- accum_v30 ;
         llvm.return 
     }
 }
@@ -64,3 +101,8 @@ outlined_attributes:
 !14 = [builtin_given_names = builtin.given_names [arg2]]
 !15 = [builtin_given_names = builtin.given_names [sum]]
 !16 = [builtin_given_names = builtin.given_names [res]]
+!17 = [builtin_given_names = builtin.given_names [input_p, filter_p, accum_p, out_p]]
+!18 = [builtin_given_names = builtin.given_names [input]]
+!19 = [builtin_given_names = builtin.given_names [filter]]
+!20 = [builtin_given_names = builtin.given_names [accum]]
+!21 = [builtin_given_names = builtin.given_names [fv]]

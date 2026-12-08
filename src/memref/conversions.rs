@@ -65,6 +65,7 @@ use crate::memref::{
     attributes::ReductionKindAttr,
     descriptor,
     layout::permute,
+    materialize::materialize_slice_params,
     op_interfaces::{
         DynamicDimensionOperandsOp, ElementWiseBinaryMemrefOpInterface,
         ElementWiseUnaryMemrefOpInterface, ReductionOpInterface, ReshapeOpInterface,
@@ -73,8 +74,8 @@ use crate::memref::{
     ops::{
         AddOp, AllocOp, CopyOp, DeallocOp, DimOp, DivOp, ExpOp, GenerateOp, GetGlobalOp, GlobalOp,
         LoadOp, LogOp, MatMulOp as MemrefMatMulOp, MaxOp, MemrefCastOp, MinOp,
-        MulOp as MemrefMulOp, ReduceOp, ReshapeOp, SliceParam, SqrtOp, StoreOp, SubOp, SubviewOp,
-        TransposeOp, YieldOp,
+        MulOp as MemrefMulOp, ReduceOp, ReshapeOp, SqrtOp, StoreOp, SubOp, SubviewOp, TransposeOp,
+        YieldOp,
     },
     type_interfaces::{DenseElementTypeHandle, MultiDimensionalType, ShapedType},
     types::RankedMemrefType,
@@ -220,7 +221,7 @@ impl ToCFDialect for DeallocOp {
             vec![allocated_ptr],
         );
         rewriter.append_op(ctx, &call_free_op);
-        rewriter.replace_operation(ctx, self.get_operation(), call_free_op.get_operation());
+        rewriter.erase_operation(ctx, self.get_operation());
         Ok(())
     }
 }
@@ -1277,24 +1278,6 @@ pub enum CopyOpConversionErr {
 pub enum SubviewOpConversionErr {
     #[error("Missing memref_subview_slice_params attribute on memref.subview")]
     MissingSliceParams,
-}
-
-fn materialize_slice_params(
-    ctx: &mut Context,
-    rewriter: &mut dyn Rewriter,
-    params: &[SliceParam],
-) -> Vec<Value> {
-    params
-        .iter()
-        .map(|param| match param {
-            SliceParam::Static(val) => {
-                let op = IndexConstantOp::new(ctx, *val);
-                rewriter.append_op(ctx, &op);
-                op.get_result(ctx)
-            }
-            SliceParam::Dynamic(value) => *value,
-        })
-        .collect()
 }
 
 /// Replace [CopyOp] with:

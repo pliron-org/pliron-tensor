@@ -481,7 +481,7 @@ impl ToCFDialect for TrackedDeallocOp {
             vec![state_ptr_ir, allocated_ptr],
         );
         rewriter.append_op(ctx, &call_op);
-        Rewriter::replace_operation(rewriter, ctx, self.get_operation(), call_op.get_operation());
+        Rewriter::erase_operation(rewriter, ctx, self.get_operation());
         Ok(())
     }
 }

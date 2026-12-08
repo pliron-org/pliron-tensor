@@ -69,28 +69,26 @@ builtin.module @test_module
         v59 = memref.dim input_v29, v58 : index.index ;
         exp_v60 = memref.alloc v59 : memref.ranked <?x4 : builtin.fp32 > !28;
         memref.exp exp_v60 <- exp(input_v29);
-        v61 = index.constant <index.constant 0> : index.index ;
-        v62 = memref.dim exp_v60, v61 : index.index ;
-        cast_v63 = memref.alloc v62 : memref.ranked <?x4 : builtin.fp64 > !29;
-        memref.generate cast_v63
+        cast_v61 = memref.alloc v59 : memref.ranked <?x4 : builtin.fp64 > !29;
+        memref.generate cast_v61
         {
-          ^entry_block9v1(v64: index.index , v65: index.index ):
-            v66 = memref.load exp_v60[v64, v65] : builtin.fp32 ;
-            v67 = llvm.fpext <> v66 to builtin.fp64 ;
-            memref.yield v67
+          ^entry_block9v1(v62: index.index , v63: index.index ):
+            v64 = memref.load exp_v60[v62, v63] : builtin.fp32 ;
+            v65 = llvm.fpext <> v64 to builtin.fp64 ;
+            memref.yield v65
         };
-        sum_v68 = memref.alloc v62 : memref.ranked <?x4 : builtin.fp64 > !30;
-        memref.add sum_v68 <- cast_v63 + cast_v63;
-        rows_v69 = memref.dim sum_v68, idx0_v30 : index.index  !31;
-        generated_v70 = memref.alloc rows_v69 : memref.ranked <?x2 : builtin.integer i64> !32;
-        memref.generate generated_v70
+        sum_v66 = memref.alloc v59 : memref.ranked <?x4 : builtin.fp64 > !30;
+        memref.add sum_v66 <- cast_v61 + cast_v61;
+        rows_v67 = memref.dim sum_v66, idx0_v30 : index.index  !31;
+        generated_v68 = memref.alloc rows_v67 : memref.ranked <?x2 : builtin.integer i64> !32;
+        memref.generate generated_v68
         {
-          ^entry_block10v1(i_v71: index.index , v72: index.index ) !33:
-            i_int_v37 = index.to_integer i_v71 to builtin.integer i64 !34;
+          ^entry_block10v1(i_v69: index.index , v70: index.index ) !33:
+            i_int_v37 = index.to_integer i_v69 to builtin.integer i64 !34;
             memref.yield i_int_v37
         };
-        generated_rows_v73 = memref.dim generated_v70, idx0_v30 : index.index  !35;
-        generated_rows_i64_v40 = index.to_integer generated_rows_v73 to builtin.integer i64 !36;
+        generated_rows_v71 = memref.dim generated_v68, idx0_v30 : index.index  !35;
+        generated_rows_i64_v40 = index.to_integer generated_rows_v71 to builtin.integer i64 !36;
         llvm.return generated_rows_i64_v40
     }
 }

@@ -8,6 +8,7 @@ pub mod conversions;
 pub mod descriptor;
 pub mod interface_impls;
 pub mod layout;
+pub mod materialize;
 
 pub use layout::{MemrefLayout, StridedLayout};
 pub mod op_interfaces;

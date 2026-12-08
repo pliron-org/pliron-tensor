@@ -64,7 +64,7 @@ use crate::memref::{
         ElementWiseBinaryMemrefOpInterface, ElementWiseUnaryMemrefOpInterface, GenerateOpInterface,
         ReductionOpInterface, ReshapeOpInterface, TransposeOpInterface,
     },
-    type_interfaces::{MultiDimensionalType, ShapedType},
+    type_interfaces::{MultiDimensionalType, ShapedType, expect_shaped_type},
     types::RankedMemrefType,
 };
 
@@ -216,14 +216,7 @@ impl GenerateOp {
     ) -> Self {
         let opop = Operation::new_op::<Self>(ctx, vec![], vec![memref], vec![], 1);
 
-        let rank = {
-            let memref_type = memref.get_type(ctx).deref(ctx);
-            let memref_type = memref_type
-                .downcast_ref::<RankedMemrefType>()
-                .expect("The memref operand must be of ranked memref type");
-
-            memref_type.rank()
-        };
+        let rank = expect_shaped_type(ctx, memref).rank();
 
         // Create the initializer region.
         let index_ty = IndexType::get(ctx);
@@ -396,10 +389,7 @@ impl Verify for StoreOp {
         let memref = self.get_destination_memref(ctx);
         let indices = self.get_indices(ctx);
 
-        let memref_ty = memref.get_type(ctx).deref(ctx);
-        let memref_ty = memref_ty
-            .downcast_ref::<RankedMemrefType>()
-            .expect("The second operand must be a ranked memref type");
+        let memref_ty = expect_shaped_type(ctx, memref);
 
         if value.get_type(ctx) != memref_ty.element_type() {
             return verify_err!(
@@ -509,10 +499,7 @@ impl Verify for LoadOp {
         let indices = self.get_indices(ctx);
         let result_ty = self.get_result(ctx).get_type(ctx);
 
-        let memref_ty = memref.get_type(ctx).deref(ctx);
-        let memref_ty = memref_ty
-            .downcast_ref::<RankedMemrefType>()
-            .expect("The first operand must be a ranked memref type");
+        let memref_ty = expect_shaped_type(ctx, memref);
 
         if result_ty != memref_ty.element_type() {
             return verify_err!(loc, LoadOpVerifyErr::ResultTypeNotSameAsMemrefElementType);
@@ -1122,16 +1109,8 @@ impl Verify for CopyOp {
         let destination = self.destination(ctx);
         let source = self.source(ctx);
 
-        let destination_ty_ptr = destination.get_type(ctx);
-        let destination_ty_binding = destination_ty_ptr.deref(ctx);
-        let destination_ty = destination_ty_binding
-            .downcast_ref::<RankedMemrefType>()
-            .expect("CopyOp destination must be ranked memref type");
-        let source_ty_ptr = source.get_type(ctx);
-        let source_ty_binding = source_ty_ptr.deref(ctx);
-        let source_ty = source_ty_binding
-            .downcast_ref::<RankedMemrefType>()
-            .expect("CopyOp source must be ranked memref type");
+        let destination_ty = expect_shaped_type(ctx, destination);
+        let source_ty = expect_shaped_type(ctx, source);
 
         if destination_ty.element_type() != source_ty.element_type() {
             return verify_err!(loc.clone(), CopyOpVerifyErr::ElementTypeMismatch);

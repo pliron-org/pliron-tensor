@@ -92,16 +92,15 @@ use pliron::{
     value::{DefiningEntity, Use, Value},
     verify_err_noloc,
 };
-use pliron_common_dialects::index::ops::IndexConstantOp;
 use thiserror::Error;
 
 use crate::{
     memref::{
         ToMemrefType,
         layout::{MemrefLayout, fully_dynamic, is_cast_compatible, merge},
-        op_interfaces::dynamic_dim_size,
-        ops::{CopyOp, DimOp, MemrefCastOp},
-        type_interfaces::{Dimension, MultiDimensionalType, ShapedType},
+        materialize::materialize_dynamic_dim_sizes,
+        ops::{CopyOp, MemrefCastOp},
+        type_interfaces::{MultiDimensionalType, ShapedType, expect_shaped_type},
         types::RankedMemrefType,
     },
     tensor::memory_management::TensorMemoryManager,
@@ -255,14 +254,7 @@ pub trait BufferizableOpInterface {
                 operand_layout(alias.operand)
             }
             // The layout is not known statically.
-            _ => {
-                let ty = result.get_type(ctx);
-                let ty = ty.deref(ctx);
-                let rank = type_cast::<dyn ShapedType>(&*ty)
-                    .expect("Result must be shaped")
-                    .rank();
-                fully_dynamic(rank)
-            }
+            _ => fully_dynamic(expect_shaped_type(ctx, result).rank()),
         }
     }
 
@@ -765,27 +757,6 @@ pub fn bufferize(
     Ok(status)
 }
 
-/// Materialize the size of `value`'s dynamic dimension `dim`:
-/// - from `value`'s defining op, if it implements [DynamicDimensionOperandsOp],
-/// - from a new `memref.dim` on `value` otherwise.
-///
-/// [DynamicDimensionOperandsOp]: crate::memref::op_interfaces::DynamicDimensionOperandsOp
-pub(crate) fn materialize_dynamic_dim_size(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    value: Value,
-    dim: usize,
-) -> Value {
-    if let Some(size) = dynamic_dim_size(ctx, value, dim) {
-        return size;
-    }
-    let index = IndexConstantOp::new(ctx, dim);
-    rewriter.append_op(ctx, &index);
-    let dim_op = DimOp::new(ctx, value, index.get_result(ctx));
-    rewriter.append_op(ctx, &dim_op);
-    dim_op.get_result(ctx)
-}
-
 /// Copy a source into a new buffer with identity layout.
 pub(crate) fn copy_to_identity_buffer(
     ctx: &mut Context,
@@ -795,13 +766,7 @@ pub(crate) fn copy_to_identity_buffer(
 ) -> Result<Value> {
     let source_type = TypedHandle::<RankedMemrefType>::from_handle(source.get_type(ctx), ctx)?;
     let identity_type = source_type.deref(ctx).with_identity_layout(ctx);
-    let shape = source_type.deref(ctx).shape().clone();
-    let mut dynamic_sizes = Vec::new();
-    for (i, dimension) in shape.iter().enumerate() {
-        if matches!(dimension, Dimension::Dynamic) {
-            dynamic_sizes.push(materialize_dynamic_dim_size(ctx, rewriter, source, i));
-        }
-    }
+    let dynamic_sizes = materialize_dynamic_dim_sizes(ctx, rewriter, source);
     let allocation = tmm.create_memref_alloc(ctx, identity_type, dynamic_sizes)?;
     rewriter.append_operation(ctx, allocation.get_operation());
     let buffer = allocation.get_result(ctx);
@@ -935,14 +900,7 @@ fn infer_layouts(
             }
         }
     }
-    let shape = |value: Value| {
-        let ty = value.get_type(ctx);
-        let ty = ty.deref(ctx);
-        type_cast::<dyn ShapedType>(&*ty)
-            .expect("Tensor must be shaped")
-            .shape()
-            .clone()
-    };
+    let shape = |value: Value| expect_shaped_type(ctx, value).shape().clone();
     // Compute the initial layouts for every argument.
     let mut layouts = IMap::default();
     for &arg in &arguments {

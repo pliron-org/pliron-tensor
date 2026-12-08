@@ -42,21 +42,15 @@ builtin.module @test_module
         arg2_v29 = llvm.load arg2_p_v25  : memref.ranked <2x3x2 : builtin.integer i64> !17;
         arg3_v30 = llvm.load arg3_p_v26  : memref.ranked <2x2x2 : builtin.integer i64> !18;
         v43 = index.constant <index.constant 2> : index.index ;
-        v44 = index.constant <index.constant 3> : index.index ;
-        v45 = index.constant <index.constant 3> : index.index ;
-        v46 = index.constant <index.constant 2> : index.index ;
-        v47 = index.constant <index.constant 2> : index.index ;
-        v48 = index.constant <index.constant 2> : index.index ;
-        v49 = index.constant <index.constant 2> : index.index ;
-        v50 = index.constant <index.constant 0> : index.index ;
-        v51 = index.constant <index.constant 1> : index.index ;
-        cf.nd_for [v50] to [v49] step [v51] 
+        v44 = index.constant <index.constant 0> : index.index ;
+        v45 = index.constant <index.constant 1> : index.index ;
+        cf.nd_for [v44] to [v43] step [v45] 
         {
-          ^entry_block7v1(v52: index.index ):
-            v53 = memref.subview arg1_v28 [v52, 0, 0] [1, 2, 3] [1, 1, 1] drop [0] : memref.ranked <2x3 : builtin.integer i64, strided<[3, 1], offset: ?>>;
-            v54 = memref.subview arg2_v29 [v52, 0, 0] [1, 3, 2] [1, 1, 1] drop [0] : memref.ranked <3x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
-            v55 = memref.subview arg3_v30 [v52, 0, 0] [1, 2, 2] [1, 1, 1] drop [0] : memref.ranked <2x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
-            v56 = memref.matmul v53, v54, v55 : memref.ranked <2x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
+          ^entry_block7v1(v46: index.index ):
+            v47 = memref.subview arg1_v28 [v46, 0, 0] [1, 2, 3] [1, 1, 1] drop [0] : memref.ranked <2x3 : builtin.integer i64, strided<[3, 1], offset: ?>>;
+            v48 = memref.subview arg2_v29 [v46, 0, 0] [1, 3, 2] [1, 1, 1] drop [0] : memref.ranked <3x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
+            v49 = memref.subview arg3_v30 [v46, 0, 0] [1, 2, 2] [1, 1, 1] drop [0] : memref.ranked <2x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
+            v50 = memref.matmul v47, v48, v49 : memref.ranked <2x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
             cf.yield 
         }
 ;
@@ -70,8 +64,8 @@ builtin.module @test_module
         arg1_v36 = llvm.load arg1_p_v32  : memref.ranked <4x4 : builtin.integer ui64> !20;
         arg2_v37 = llvm.load arg2_p_v33  : memref.ranked <4x4 : builtin.integer ui64> !21;
         arg3_v38 = llvm.load arg3_p_v34  : memref.ranked <4x4 : builtin.integer ui64> !22;
-        res_v57 = memref.matmul arg1_v36, arg2_v37, arg3_v38 : memref.ranked <4x4 : builtin.integer ui64> !23;
-        llvm.store *res_p_v35 <- res_v57 ;
+        res_v51 = memref.matmul arg1_v36, arg2_v37, arg3_v38 : memref.ranked <4x4 : builtin.integer ui64> !23;
+        llvm.store *res_p_v35 <- res_v51 ;
         llvm.return 
     }
 }

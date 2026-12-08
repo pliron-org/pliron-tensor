@@ -1,0 +1,53 @@
+builtin.module @test_module {
+  ^entry():
+    llvm.func @test_batch_strided: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0), llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+      ^entry(a_p: llvm.ptr(0), b_p: llvm.ptr(0), c_p: llvm.ptr(0), out_p: llvm.ptr(0)):
+        a = llvm.load a_p : tensor.ranked<2x4x4:builtin.integer i64>;
+        b = llvm.load b_p : tensor.ranked<2x4x4:builtin.integer i64>;
+        c = llvm.load c_p : tensor.ranked<2x4x4:builtin.integer i64>;
+        av = tensor.extract_slice a [0, 1, 1] [2, 2, 3] [1, 1, 1] : tensor.ranked<2x2x3:builtin.integer i64>;
+        bv = tensor.extract_slice b [0, 0, 1] [2, 3, 2] [1, 1, 1] : tensor.ranked<2x3x2:builtin.integer i64>;
+        cv = tensor.extract_slice c [0, 1, 1] [2, 2, 2] [1, 1, 1] : tensor.ranked<2x2x2:builtin.integer i64>;
+        result = tensor.batch_matmul av, bv, cv : tensor.ranked<2x2x2:builtin.integer i64>;
+        llvm.store *out_p <- result;
+        llvm.return
+    };
+    llvm.func @test_conv: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0), llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+      ^entry(input_p: llvm.ptr(0), filter_p: llvm.ptr(0), accum_p: llvm.ptr(0), out_p: llvm.ptr(0)):
+        input = llvm.load input_p : tensor.ranked<?x4x5x6:builtin.integer i64>;
+        filter = llvm.load filter_p : tensor.ranked<4x2x2x3:builtin.integer i64>;
+        accum = llvm.load accum_p : tensor.ranked<?x4x3x2:builtin.integer i64>;
+        result = tensor.conv <strides [1, 2] dilations [2, 1] group 2> input, filter, accum : tensor.ranked<?x4x3x2:builtin.integer i64>;
+        llvm.store *out_p <- result;
+        llvm.return
+    };
+    llvm.func @test_conv_strided: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0), llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+      ^entry(input_p: llvm.ptr(0), filter_p: llvm.ptr(0), accum_p: llvm.ptr(0), out_p: llvm.ptr(0)):
+        input = llvm.load input_p : tensor.ranked<1x3x6:builtin.integer i64>;
+        filter = llvm.load filter_p : tensor.ranked<3x2x3:builtin.integer i64>;
+        accum = llvm.load accum_p : tensor.ranked<1x3x8:builtin.integer i64>;
+        iv = tensor.extract_slice input [0, 1, 0] [1, 2, 6] [1, 1, 1] : tensor.ranked<1x2x6:builtin.integer i64>;
+        fv = tensor.extract_slice filter [0, 0, 1] [3, 2, 2] [1, 1, 1] : tensor.ranked<3x2x2:builtin.integer i64>;
+        av = tensor.extract_slice accum [0, 0, 1] [1, 3, 5] [1, 1, 1] : tensor.ranked<1x3x5:builtin.integer i64>;
+        result = tensor.conv <strides [1] dilations [1] group 1> iv, fv, av : tensor.ranked<1x3x5:builtin.integer i64>;
+        llvm.store *out_p <- result;
+        llvm.return
+    };
+    llvm.func @test_pool_max: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+      ^entry(input_p: llvm.ptr(0), init_p: llvm.ptr(0), out_p: llvm.ptr(0)):
+        input = llvm.load input_p : tensor.ranked<?x2x5x5:builtin.integer i64>;
+        init = llvm.load init_p : tensor.ranked<?x2x2x3:builtin.integer i64>;
+        result = tensor.pool <Max, window [2, 2] strides [2, 1] dilations [1, 2]> input, init : tensor.ranked<?x2x2x3:builtin.integer i64>;
+        llvm.store *out_p <- result;
+        llvm.return
+    };
+    llvm.func @test_pool_sum_strided: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+      ^entry(input_p: llvm.ptr(0), init_p: llvm.ptr(0), out_p: llvm.ptr(0)):
+        input = llvm.load input_p : tensor.ranked<1x2x7:builtin.integer i64>;
+        init = llvm.load init_p : tensor.ranked<1x2x2:builtin.integer i64>;
+        iv = tensor.extract_slice input [0, 0, 1] [1, 2, 6] [1, 1, 1] : tensor.ranked<1x2x6:builtin.integer i64>;
+        result = tensor.pool <Sum, window [3] strides [3] dilations [1]> iv, init : tensor.ranked<1x2x2:builtin.integer i64>;
+        llvm.store *out_p <- result;
+        llvm.return
+    }
+}

@@ -1,0 +1,196 @@
+builtin.module @test_module 
+{
+  ^entry_block1v1():
+    llvm.func @test_batch_strided: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
+      [] 
+    {
+      ^entry_block2v1(a_p_v0: llvm.ptr (0), b_p_v1: llvm.ptr (0), c_p_v2: llvm.ptr (0), out_p_v3: llvm.ptr (0)) !0:
+        a_v4 = llvm.load a_p_v0  : memref.ranked <2x4x4 : builtin.integer i64> !1;
+        b_v5 = llvm.load b_p_v1  : memref.ranked <2x4x4 : builtin.integer i64> !2;
+        c_v6 = llvm.load c_p_v2  : memref.ranked <2x4x4 : builtin.integer i64> !3;
+        av_v43 = memref.subview a_v4 [0, 1, 1] [2, 2, 3] [1, 1, 1] : memref.ranked <2x2x3 : builtin.integer i64, strided<[16, 4, 1], offset: 5>> !4;
+        bv_v44 = memref.subview b_v5 [0, 0, 1] [2, 3, 2] [1, 1, 1] : memref.ranked <2x3x2 : builtin.integer i64, strided<[16, 4, 1], offset: 1>> !5;
+        cv_v45 = memref.subview c_v6 [0, 1, 1] [2, 2, 2] [1, 1, 1] : memref.ranked <2x2x2 : builtin.integer i64, strided<[16, 4, 1], offset: 5>> !6;
+        v46 = index.constant <index.constant 2> : index.index ;
+        v47 = index.constant <index.constant 0> : index.index ;
+        v48 = index.constant <index.constant 1> : index.index ;
+        cf.nd_for [v47] to [v46] step [v48] 
+        {
+          ^entry_block7v1(v49: index.index ):
+            v50 = memref.subview av_v43 [v49, 0, 0] [1, 2, 3] [1, 1, 1] drop [0] : memref.ranked <2x3 : builtin.integer i64, strided<[4, 1], offset: ?>>;
+            v51 = memref.subview bv_v44 [v49, 0, 0] [1, 3, 2] [1, 1, 1] drop [0] : memref.ranked <3x2 : builtin.integer i64, strided<[4, 1], offset: ?>>;
+            v52 = memref.subview cv_v45 [v49, 0, 0] [1, 2, 2] [1, 1, 1] drop [0] : memref.ranked <2x2 : builtin.integer i64, strided<[4, 1], offset: ?>>;
+            v53 = memref.matmul v50, v51, v52 : memref.ranked <2x2 : builtin.integer i64, strided<[4, 1], offset: ?>>;
+            cf.yield 
+        }
+;
+        llvm.store *out_p_v3 <- cv_v45 ;
+        llvm.return 
+    };
+    llvm.func @test_conv: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
+      [] 
+    {
+      ^entry_block3v1(input_p_v11: llvm.ptr (0), filter_p_v12: llvm.ptr (0), accum_p_v13: llvm.ptr (0), out_p_v14: llvm.ptr (0)) !7:
+        input_v15 = llvm.load input_p_v11  : memref.ranked <?x4x5x6 : builtin.integer i64> !8;
+        filter_v16 = llvm.load filter_p_v12  : memref.ranked <4x2x2x3 : builtin.integer i64> !9;
+        accum_v17 = llvm.load accum_p_v13  : memref.ranked <?x4x3x2 : builtin.integer i64> !10;
+        v54 = index.constant <index.constant 0> : index.index ;
+        v55 = memref.dim accum_v17, v54 : index.index ;
+        v56 = memref.reshape filter_v16 : memref.ranked <4x12 : builtin.integer i64>;
+        v57 = memref.reshape accum_v17, v55 : memref.ranked <?x4x6 : builtin.integer i64>;
+        v58 = memref.alloc  : memref.ranked <2x2x3x3x2 : builtin.integer i64>;
+        v59 = memref.reshape v58 : memref.ranked <12x6 : builtin.integer i64>;
+        v60 = index.constant <index.constant 0> : index.index ;
+        v61 = index.constant <index.constant 1> : index.index ;
+        v62 = index.constant <index.constant 2> : index.index ;
+        v63 = index.constant <index.constant 2> : index.index ;
+        v64 = index.constant <index.constant 2> : index.index ;
+        cf.nd_for [v60, v60] to [v55, v62] step [v61, v61] 
+        {
+          ^entry_block8v1(v65: index.index , v66: index.index ):
+            v67 = index.mul v66, v63 : index.index ;
+            v68 = index.mul v66, v64 : index.index ;
+            memref.generate v58
+            {
+              ^entry_block9v1(v69: index.index , v70: index.index , v71: index.index , v72: index.index , v73: index.index ):
+                v74 = index.add v67, v69 : index.index ;
+                v75 = index.constant <index.constant 2> : index.index ;
+                v76 = index.mul v70, v75 : index.index ;
+                v77 = index.add v72, v76 : index.index ;
+                v78 = index.constant <index.constant 2> : index.index ;
+                v79 = index.mul v73, v78 : index.index ;
+                v80 = index.add v79, v71 : index.index ;
+                v81 = memref.load input_v15[v65, v74, v77, v80] : builtin.integer i64;
+                memref.yield v81
+            };
+            v82 = memref.subview v56 [v68, 0] [2, 12] [1, 1] : memref.ranked <2x12 : builtin.integer i64, strided<[12, 1], offset: ?>>;
+            v83 = memref.subview v57 [v65, v68, 0] [1, 2, 6] [1, 1, 1] drop [0] : memref.ranked <2x6 : builtin.integer i64, strided<[6, 1], offset: ?>>;
+            v84 = memref.matmul v82, v59, v83 : memref.ranked <2x6 : builtin.integer i64, strided<[6, 1], offset: ?>>;
+            cf.yield 
+        }
+;
+        memref.dealloc v58;
+        llvm.store *out_p_v14 <- accum_v17 ;
+        llvm.return 
+    };
+    llvm.func @test_conv_strided: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
+      [] 
+    {
+      ^entry_block4v1(input_p_v19: llvm.ptr (0), filter_p_v20: llvm.ptr (0), accum_p_v21: llvm.ptr (0), out_p_v22: llvm.ptr (0)) !11:
+        input_v23 = llvm.load input_p_v19  : memref.ranked <1x3x6 : builtin.integer i64> !12;
+        filter_v24 = llvm.load filter_p_v20  : memref.ranked <3x2x3 : builtin.integer i64> !13;
+        accum_v25 = llvm.load accum_p_v21  : memref.ranked <1x3x8 : builtin.integer i64> !14;
+        iv_v85 = memref.subview input_v23 [0, 1, 0] [1, 2, 6] [1, 1, 1] : memref.ranked <1x2x6 : builtin.integer i64, strided<[18, 6, 1], offset: 6>> !15;
+        fv_v86 = memref.subview filter_v24 [0, 0, 1] [3, 2, 2] [1, 1, 1] : memref.ranked <3x2x2 : builtin.integer i64, strided<[6, 3, 1], offset: 1>> !16;
+        av_v87 = memref.subview accum_v25 [0, 0, 1] [1, 3, 5] [1, 1, 1] : memref.ranked <1x3x5 : builtin.integer i64, strided<[24, 8, 1], offset: 1>> !17;
+        v88 = memref.alloc  : memref.ranked <3x2x2 : builtin.integer i64>;
+        memref.copy v88 <- fv_v86;
+        v89 = memref.alloc  : memref.ranked <1x3x5 : builtin.integer i64>;
+        memref.copy v89 <- av_v87;
+        v90 = memref.reshape v88 : memref.ranked <3x4 : builtin.integer i64>;
+        v91 = memref.reshape v89 : memref.ranked <1x3x5 : builtin.integer i64>;
+        v92 = memref.alloc  : memref.ranked <2x2x5 : builtin.integer i64>;
+        v93 = memref.reshape v92 : memref.ranked <4x5 : builtin.integer i64>;
+        v94 = index.constant <index.constant 0> : index.index ;
+        v95 = index.constant <index.constant 1> : index.index ;
+        v96 = index.constant <index.constant 1> : index.index ;
+        cf.nd_for [v94] to [v96] step [v95] 
+        {
+          ^entry_block10v1(v97: index.index ):
+            memref.generate v92
+            {
+              ^entry_block11v1(v98: index.index , v99: index.index , v100: index.index ):
+                v101 = index.add v100, v99 : index.index ;
+                v102 = memref.load iv_v85[v97, v98, v101] : builtin.integer i64;
+                memref.yield v102
+            };
+            v103 = memref.subview v91 [v97, 0, 0] [1, 3, 5] [1, 1, 1] drop [0] : memref.ranked <3x5 : builtin.integer i64, strided<[5, 1], offset: ?>>;
+            v104 = memref.matmul v90, v93, v103 : memref.ranked <3x5 : builtin.integer i64, strided<[5, 1], offset: ?>>;
+            cf.yield 
+        }
+;
+        memref.dealloc v92;
+        memref.copy av_v87 <- v89;
+        memref.dealloc v88;
+        memref.dealloc v89;
+        llvm.store *out_p_v22 <- av_v87 ;
+        llvm.return 
+    };
+    llvm.func @test_pool_max: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
+      [] 
+    {
+      ^entry_block5v1(input_p_v30: llvm.ptr (0), init_p_v31: llvm.ptr (0), out_p_v32: llvm.ptr (0)) !18:
+        input_v33 = llvm.load input_p_v30  : memref.ranked <?x2x5x5 : builtin.integer i64> !19;
+        init_v34 = llvm.load init_p_v31  : memref.ranked <?x2x2x3 : builtin.integer i64> !20;
+        v105 = index.constant <index.constant 0> : index.index ;
+        v106 = memref.dim init_v34, v105 : index.index ;
+        v107 = index.constant <index.constant 0> : index.index ;
+        v108 = index.constant <index.constant 1> : index.index ;
+        v109 = index.constant <index.constant 2> : index.index ;
+        v110 = index.constant <index.constant 3> : index.index ;
+        cf.nd_for [v107, v107] to [v109, v110] step [v108, v108] 
+        {
+          ^entry_block12v1(v111: index.index , v112: index.index ):
+            v113 = index.constant <index.constant 2> : index.index ;
+            v114 = index.mul v111, v113 : index.index ;
+            v115 = memref.subview input_v33 [0, 0, v114, v112] [v106, 2, 2, 2] [1, 1, 1, 2] : memref.ranked <?x2x2x2 : builtin.integer i64, strided<[50, 25, 5, 2], offset: ?>>;
+            v116 = memref.subview init_v34 [0, 0, v111, v112] [v106, 2, 1, 1] [1, 1, 1, 1] : memref.ranked <?x2x1x1 : builtin.integer i64, strided<[12, 6, 3, 1], offset: ?>>;
+            memref.reduce <Max> [2, 3] v115 into v116;
+            cf.yield 
+        }
+;
+        llvm.store *out_p_v32 <- init_v34 ;
+        llvm.return 
+    };
+    llvm.func @test_pool_sum_strided: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
+      [] 
+    {
+      ^entry_block6v1(input_p_v36: llvm.ptr (0), init_p_v37: llvm.ptr (0), out_p_v38: llvm.ptr (0)) !21:
+        input_v39 = llvm.load input_p_v36  : memref.ranked <1x2x7 : builtin.integer i64> !22;
+        init_v40 = llvm.load init_p_v37  : memref.ranked <1x2x2 : builtin.integer i64> !23;
+        iv_v117 = memref.subview input_v39 [0, 0, 1] [1, 2, 6] [1, 1, 1] : memref.ranked <1x2x6 : builtin.integer i64, strided<[14, 7, 1], offset: 1>> !24;
+        v118 = index.constant <index.constant 0> : index.index ;
+        v119 = index.constant <index.constant 1> : index.index ;
+        v120 = index.constant <index.constant 2> : index.index ;
+        cf.nd_for [v118] to [v120] step [v119] 
+        {
+          ^entry_block13v1(v121: index.index ):
+            v122 = index.constant <index.constant 3> : index.index ;
+            v123 = index.mul v121, v122 : index.index ;
+            v124 = memref.subview iv_v117 [0, 0, v123] [1, 2, 3] [1, 1, 1] : memref.ranked <1x2x3 : builtin.integer i64, strided<[14, 7, 1], offset: ?>>;
+            v125 = memref.subview init_v40 [0, 0, v121] [1, 2, 1] [1, 1, 1] : memref.ranked <1x2x1 : builtin.integer i64, strided<[4, 2, 1], offset: ?>>;
+            memref.reduce <Sum> [2] v124 into v125;
+            cf.yield 
+        }
+;
+        llvm.store *out_p_v38 <- init_v40 ;
+        llvm.return 
+    }
+}
+
+outlined_attributes:
+!0 = [builtin_given_names = builtin.given_names [a_p, b_p, c_p, out_p]]
+!1 = [builtin_given_names = builtin.given_names [a]]
+!2 = [builtin_given_names = builtin.given_names [b]]
+!3 = [builtin_given_names = builtin.given_names [c]]
+!4 = [builtin_given_names = builtin.given_names [av]]
+!5 = [builtin_given_names = builtin.given_names [bv]]
+!6 = [builtin_given_names = builtin.given_names [cv]]
+!7 = [builtin_given_names = builtin.given_names [input_p, filter_p, accum_p, out_p]]
+!8 = [builtin_given_names = builtin.given_names [input]]
+!9 = [builtin_given_names = builtin.given_names [filter]]
+!10 = [builtin_given_names = builtin.given_names [accum]]
+!11 = [builtin_given_names = builtin.given_names [input_p, filter_p, accum_p, out_p]]
+!12 = [builtin_given_names = builtin.given_names [input]]
+!13 = [builtin_given_names = builtin.given_names [filter]]
+!14 = [builtin_given_names = builtin.given_names [accum]]
+!15 = [builtin_given_names = builtin.given_names [iv]]
+!16 = [builtin_given_names = builtin.given_names [fv]]
+!17 = [builtin_given_names = builtin.given_names [av]]
+!18 = [builtin_given_names = builtin.given_names [input_p, init_p, out_p]]
+!19 = [builtin_given_names = builtin.given_names [input]]
+!20 = [builtin_given_names = builtin.given_names [init]]
+!21 = [builtin_given_names = builtin.given_names [input_p, init_p, out_p]]
+!22 = [builtin_given_names = builtin.given_names [input]]
+!23 = [builtin_given_names = builtin.given_names [init]]
+!24 = [builtin_given_names = builtin.given_names [iv]]

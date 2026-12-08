@@ -28,5 +28,15 @@ builtin.module @test_module {
         res = tensor.add sum, arg1 : tensor.ranked<?x4:builtin.integer i64>;
         llvm.store *res_p <- res;
         llvm.return
+    };
+    llvm.func @test_conv_tracked: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0), llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+      ^entry(input_p: llvm.ptr(0), filter_p: llvm.ptr(0), accum_p: llvm.ptr(0), out_p: llvm.ptr(0)):
+        input = llvm.load input_p : tensor.ranked<1x1x3:builtin.integer i64>;
+        filter = llvm.load filter_p : tensor.ranked<1x1x3:builtin.integer i64>;
+        accum = llvm.load accum_p : tensor.ranked<1x1x2:builtin.integer i64>;
+        fv = tensor.extract_slice filter [0, 0, 1] [1, 1, 2] [1, 1, 1] : tensor.ranked<1x1x2:builtin.integer i64>;
+        result = tensor.conv <strides [1] dilations [1] group 1> input, fv, accum : tensor.ranked<1x1x2:builtin.integer i64>;
+        llvm.store *out_p <- result;
+        llvm.return
     }
 }

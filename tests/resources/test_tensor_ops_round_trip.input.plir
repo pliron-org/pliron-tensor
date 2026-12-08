@@ -42,6 +42,12 @@ builtin.module @test_module {
         batch_rhs = tensor.constant !outlined : tensor.ranked<2x3x2:builtin.integer i64> !103;
         batch_accum = tensor.constant !outlined : tensor.ranked<2x2x2:builtin.integer i64> !104;
         batch = tensor.batch_matmul batch_lhs, batch_rhs, batch_accum : tensor.ranked<2x2x2:builtin.integer i64>;
+        conv_input = tensor.constant !outlined : tensor.ranked<1x2x3x3:builtin.integer i64> !105;
+        conv_filter = tensor.constant !outlined : tensor.ranked<2x1x2x2:builtin.integer i64> !106;
+        conv_accum = tensor.constant !outlined : tensor.ranked<1x2x2x2:builtin.integer i64> !107;
+        conv = tensor.conv <strides [1, 1] dilations [1, 1] group 2> conv_input, conv_filter, conv_accum : tensor.ranked<1x2x2x2:builtin.integer i64>;
+        pool_init = tensor.constant !outlined : tensor.ranked<1x2x1x1:builtin.integer i64> !108;
+        pooled = tensor.pool <Max, window [2, 2] strides [1, 1] dilations [1, 1]> conv, pool_init : tensor.ranked<1x2x1x1:builtin.integer i64>;
         llvm.store *res_p <- batch;
         llvm.return
     }
@@ -53,3 +59,7 @@ outlined_attributes:
 !102 = [tensor_constant_value = memref.dense_elements <tensor.ranked<2x2x3:builtin.integer i64> = splat 1>]
 !103 = [tensor_constant_value = memref.dense_elements <tensor.ranked<2x3x2:builtin.integer i64> = splat 2>]
 !104 = [tensor_constant_value = memref.dense_elements <tensor.ranked<2x2x2:builtin.integer i64> = splat 0>]
+!105 = [tensor_constant_value = memref.dense_elements <tensor.ranked<1x2x3x3:builtin.integer i64> = splat 1>]
+!106 = [tensor_constant_value = memref.dense_elements <tensor.ranked<2x1x2x2:builtin.integer i64> = splat 2>]
+!107 = [tensor_constant_value = memref.dense_elements <tensor.ranked<1x2x2x2:builtin.integer i64> = splat 0>]
+!108 = [tensor_constant_value = memref.dense_elements <tensor.ranked<1x2x1x1:builtin.integer i64> = splat 0>]

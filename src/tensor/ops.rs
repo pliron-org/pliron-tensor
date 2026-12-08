@@ -41,7 +41,7 @@ use pliron::{
     printable::{self, ListSeparator, Printable},
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
-    value::Value,
+    value::{Use, Value},
     verify_err, verify_error,
 };
 
@@ -55,15 +55,18 @@ use crate::memref::{
         GenerateOpInterface, ReductionOpInterface, ReshapeOpInterface, TransposeOpInterface,
     },
     ops::{SliceParam, YieldOp},
-    type_interfaces::{MultiDimensionalType, ShapedType},
+    type_interfaces::{Dimension, MultiDimensionalType, ShapedType, expect_shaped_type},
 };
 
 use super::{
     attributes::{
-        CastSignednessAttr, DenseElementsAttr, PermutationAttr, ReductionDimsAttr,
-        ReductionKindAttr, SliceParamAttr, SliceParamsAttr,
+        CastSignednessAttr, ConvParamsAttr, DenseElementsAttr, PermutationAttr, PoolParamsAttr,
+        ReductionDimsAttr, ReductionKindAttr, SliceParamAttr, SliceParamsAttr, WindowParamsAttr,
     },
-    op_interfaces::{ElementWiseBinaryTensorOpInterface, ElementWiseUnaryTensorOpInterface},
+    op_interfaces::{
+        ElementWiseBinaryTensorOpInterface, ElementWiseUnaryTensorOpInterface, WindowOpInterface,
+        WindowOpVerifyErr,
+    },
     types::{RankedTensorType, can_broadcast_to},
 };
 
@@ -221,20 +224,12 @@ impl BroadcastOp {
 impl Verify for BroadcastOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let loc = self.loc(ctx);
-        let source_handle = self.source(ctx).get_type(ctx);
-        let source_ref = source_handle.deref(ctx);
-        let source = source_ref
-            .downcast_ref::<RankedTensorType>()
-            .expect("OperandNOfType<0, RankedTensorType> ensures the source is a ranked tensor");
-        let result_handle = self.result_type(ctx);
-        let result_ref = result_handle.deref(ctx);
-        let result = result_ref
-            .downcast_ref::<RankedTensorType>()
-            .expect("ResultNOfType<0, RankedTensorType> ensures the result is a ranked tensor");
-        if source.element_type() != result.element_type() {
+        let source_ty = expect_shaped_type(ctx, self.source(ctx));
+        let result_ty = expect_shaped_type(ctx, self.get_result(ctx));
+        if source_ty.element_type() != result_ty.element_type() {
             return verify_err!(loc, BroadcastOpVerifyErr::ElementTypeMismatch);
         }
-        if !can_broadcast_to(source.shape(), result.shape()) {
+        if !can_broadcast_to(source_ty.shape(), result_ty.shape()) {
             return verify_err!(loc, BroadcastOpVerifyErr::IncompatibleShape);
         }
         Ok(())
@@ -301,12 +296,9 @@ pub enum SplatOpVerifyErr {
 impl Verify for SplatOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let loc = self.loc(ctx);
-        let result_handle = self.result_type(ctx);
-        let result_ref = result_handle.deref(ctx);
-        let result = result_ref
-            .downcast_ref::<RankedTensorType>()
-            .expect("ResultNOfType<0, RankedTensorType> ensures the result is a ranked tensor");
-        if self.value(ctx).get_type(ctx) != result.element_type() {
+        if self.value(ctx).get_type(ctx)
+            != expect_shaped_type(ctx, self.get_result(ctx)).element_type()
+        {
             return verify_err!(loc, SplatOpVerifyErr::ValueTypeMismatch);
         }
         Ok(())
@@ -362,13 +354,9 @@ impl ElementwiseCastOp {
 
 impl Verify for ElementwiseCastOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        let input_handle = self.get_operand(ctx).get_type(ctx);
-        let input_ref = input_handle.deref(ctx);
-        let input = input_ref.downcast_ref::<RankedTensorType>().unwrap();
-        let result_handle = self.result_type(ctx);
-        let result_ref = result_handle.deref(ctx);
-        let result = result_ref.downcast_ref::<RankedTensorType>().unwrap();
-        if input.shape() != result.shape() {
+        let input_ty = expect_shaped_type(ctx, self.get_operand(ctx));
+        let result_ty = expect_shaped_type(ctx, self.get_result(ctx));
+        if input_ty.shape() != result_ty.shape() {
             return verify_err!(self.loc(ctx), "tensor.elementwise_cast must preserve shape");
         }
         Ok(())
@@ -581,17 +569,12 @@ pub enum ExtractOpVerifyErr {
 impl Verify for ExtractOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let loc = self.loc(ctx);
-        let tensor_operand_ty = self.get_tensor_operand(ctx).get_type(ctx);
-        let tensor_operand_ty_ref = tensor_operand_ty.deref(ctx);
-        let ranked_tensor_ty = tensor_operand_ty_ref
-            .downcast_ref::<RankedTensorType>()
-            .expect("The first operand must be a ranked tensor type");
-        let element_ty = ranked_tensor_ty.element_type();
+        let tensor_ty = expect_shaped_type(ctx, self.get_tensor_operand(ctx));
         let result_ty = self.result_type(ctx);
-        if result_ty != element_ty {
+        if result_ty != tensor_ty.element_type() {
             return verify_err!(loc, ExtractOpVerifyErr::ResultTypeMismatch);
         }
-        let expected_num_indices = ranked_tensor_ty.rank();
+        let expected_num_indices = tensor_ty.rank();
         let indices = self.get_index_operands(ctx);
         if indices.len() != expected_num_indices {
             return verify_err!(
@@ -955,7 +938,9 @@ pub struct ReduceOp;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReduceOpVerifyErr {
-    #[error("tensor.reduce result type {result} must be the accumulator type {accum}")]
+    #[error(
+        "tensor.reduce: expected result type {accum} (the accumulator type), but found {result}"
+    )]
     ResultTypeMismatch { result: String, accum: String },
 }
 
@@ -1460,6 +1445,412 @@ impl BatchMatMulOp {
     }
 }
 
+/// Number of windows that fit in an input dimension of `input_size`.
+///
+/// - `window_size`: number of elements in each window.
+/// - `stride`: distance between the start positions of consecutive windows.
+/// - `dilation`: distance between consecutive elements within one window.
+///
+/// For example, with `input_size = 10`, `window_size = 3`, `dilation = 2` and `stride = 3`:
+/// ```text
+/// index:     0 1 2 3 4 5 6 7 8 9
+/// window 0:  x   x   x
+/// window 1:        x   x   x
+/// ```
+/// Each window spans `span = dilation * (window_size - 1) + 1 = 5` elements,
+/// so `(input_size - span) / stride + 1 = (10 - 5) / 3 + 1 = 2` windows fit.
+///
+/// Returns `None` when a useful result cannot be computed.
+pub fn window_count(
+    input_size: usize,
+    window_size: usize,
+    stride: usize,
+    dilation: usize,
+) -> Option<usize> {
+    if window_size == 0 || stride == 0 || dilation == 0 {
+        return None;
+    }
+    let span = dilation.checked_mul(window_size - 1)?.checked_add(1)?;
+    input_size.checked_sub(span).map(|rest| rest / stride + 1)
+}
+
+/// Calculates the spatial output shape of a windowed op (convolution or pooling).
+///
+/// Returns a [static](Dimension::Static) [window_count] per dimension, or
+/// [dynamic](Dimension::Dynamic) if the input or window size of that dimension
+/// is dynamic.
+///
+/// Returns `None` when a useful result cannot be computed.
+pub fn window_counts(
+    input_shape: &[Dimension],
+    window_shape: &[Dimension],
+    strides: &[usize],
+    dilations: &[usize],
+) -> Option<Vec<Dimension>> {
+    let rank = input_shape.len();
+    if window_shape.len() != rank || strides.len() != rank || dilations.len() != rank {
+        return None;
+    }
+    (0..rank)
+        .map(|i| match (&input_shape[i], &window_shape[i]) {
+            (Dimension::Static(input_size), Dimension::Static(window_size)) => {
+                window_count(*input_size, *window_size, strides[i], dilations[i])
+                    .map(Dimension::Static)
+            }
+            _ => Some(Dimension::Dynamic),
+        })
+        .collect()
+}
+
+/// Computes `conv(input, filter) + accum`, a convolution over the spatial dimensions of `input`.
+///
+/// - `input` shape: `[N, C, x...]`.
+/// - `filter` shape: `[M, C / G, k...]`.
+/// - `accum` and the result shape: `[N, M, y...]`.
+///
+/// where:
+/// - `N`: batch size.
+/// - `C`: number of input channels.
+/// - `M`: number of output channels.
+/// - `G`: number of channel groups.
+/// - `x...`: sizes of one or more spatial dimensions.
+/// - `k...`: window sizes of the spatial dimensions.
+/// - `s[i]`, `d[i]`: stride and dilation of spatial dimension `i`.
+/// - `y[i]`: [window_count] of `x[i]`.
+///
+/// Output channel `m` belongs to group `g = m / (M / G)`, and reads the input channels
+/// `g * (C / G)` to `(g + 1) * (C / G) - 1`:
+///
+/// ```text
+/// result[n, m, o...] = accum[n, m, o...]
+///     + sum over c, t... of input[n, g * (C / G) + c, o[i] * s[i] + t[i] * d[i]...]
+///                         * filter[m, c, t...]
+/// ```
+///
+/// Note:
+/// - The input is not padded.
+/// - A dynamic size that does not match the shapes above is undefined behavior.
+///
+/// ## Operand(s)
+/// | operand | description |
+/// |-----|-------|
+/// | `input` | Input tensor of shape `[N, C, x...]`. |
+/// | `filter` | Filter tensor of shape `[M, C / G, k...]`. |
+/// | `accum` | Accumulator tensor of shape `[N, M, y...]`. |
+///
+/// ## Result(s)
+/// | result | description |
+/// |-----|-------|
+/// | `result` | Tensor of shape `[N, M, y...]`. |
+#[pliron_op(
+    name = "tensor.conv",
+    format = "`<` attr($tensor_window_params, $WindowParamsAttr) ` ` attr($tensor_conv_params, $ConvParamsAttr) `> ` $0 `, ` $1 `, ` $2 ` : ` type($0)",
+    interfaces = [
+        OneResultInterface,
+        ResultNOfType<0, RankedTensorType>,
+        NOpdsInterface<3>,
+        AllOperandsOfType<RankedTensorType>,
+    ],
+    attributes = (tensor_conv_params: ConvParamsAttr),
+)]
+pub struct ConvOp;
+
+impl ConvOp {
+    /// Create a new [ConvOp]. The result type is set to `accum`'s type.
+    pub fn new(
+        ctx: &mut Context,
+        window_params: WindowParamsAttr,
+        params: ConvParamsAttr,
+        input: Value,
+        filter: Value,
+        accum: Value,
+    ) -> Self {
+        let op = Operation::new_op::<Self>(
+            ctx,
+            vec![accum.get_type(ctx)],
+            vec![input, filter, accum],
+            vec![],
+            0,
+        );
+        op.set_window_params(ctx, window_params);
+        op.set_attr_tensor_conv_params(ctx, params);
+        op
+    }
+
+    /// Get the filter operand.
+    pub fn filter(&self, ctx: &Context) -> Value {
+        self.get_operation().deref(ctx).get_operand(1)
+    }
+
+    /// Get the convolution parameters.
+    pub fn params(&self, ctx: &Context) -> ConvParamsAttr {
+        self.get_attr_tensor_conv_params(ctx)
+            .expect("tensor.conv must have convolution parameters")
+            .clone()
+    }
+}
+
+#[op_interface_impl]
+impl WindowOpInterface<3> for ConvOp {
+    fn input_opd(&self, ctx: &Context) -> Use<Value> {
+        self.get_operation().deref(ctx).get_operand_as_use(0)
+    }
+
+    fn accum_opd(&self, ctx: &Context) -> Use<Value> {
+        self.get_operation().deref(ctx).get_operand_as_use(2)
+    }
+
+    fn verify_window_shape(&self, ctx: &Context) -> Result<()> {
+        let input_rank = expect_shaped_type(ctx, self.input_opd(ctx).get_def(ctx)).rank();
+        let filter_rank = expect_shaped_type(ctx, self.filter(ctx)).rank();
+        if filter_rank != input_rank {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::RankMismatch {
+                    op: self.get_opid().to_string(),
+                    operand: "filter",
+                    rank: filter_rank,
+                    input_rank,
+                }
+            );
+        }
+        Ok(())
+    }
+
+    fn window_shape(&self, ctx: &Context) -> Vec<Dimension> {
+        expect_shaped_type(ctx, self.filter(ctx)).shape()[2..].to_vec()
+    }
+}
+
+impl Verify for ConvOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let Some(params) = self.get_attr_tensor_conv_params(ctx).map(|p| p.clone()) else {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::MissingAttr {
+                    op: self.get_opid().to_string(),
+                    attr: "convolution parameters",
+                }
+            );
+        };
+        let op_name = self.get_opid().to_string();
+        if params.group == 0 {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::ZeroParam {
+                    op: op_name,
+                    param: "group",
+                }
+            );
+        }
+        let input_ty = expect_shaped_type(ctx, self.input_opd(ctx).get_def(ctx));
+        let accum_ty = expect_shaped_type(ctx, self.accum_opd(ctx).get_def(ctx));
+        let filter_ty = expect_shaped_type(ctx, self.filter(ctx));
+        let filter = filter_ty.shape();
+        if filter_ty.element_type() != input_ty.element_type() {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::ElementTypeMismatch { op: op_name }
+            );
+        }
+
+        // The output channels.
+        if let (Dimension::Static(got), Dimension::Static(expected)) =
+            (&accum_ty.shape()[1], &filter[0])
+            && got != expected
+        {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::DimMismatch {
+                    op: op_name.clone(),
+                    what: "accum dimension 1".to_string(),
+                    got: *got,
+                    expected: *expected,
+                }
+            );
+        }
+        if let Dimension::Static(channels) = filter[0]
+            && channels % params.group != 0
+        {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::ChannelsNotDivisible {
+                    op: op_name,
+                    channels,
+                    group: params.group,
+                }
+            );
+        }
+        // The input channels.
+        if let Dimension::Static(group_channels) = filter[1] {
+            let expected = Dimension::Static(group_channels * params.group);
+            if let (Dimension::Static(got), Dimension::Static(expected)) =
+                (&input_ty.shape()[1], &expected)
+                && got != expected
+            {
+                return verify_err!(
+                    self.loc(ctx),
+                    WindowOpVerifyErr::DimMismatch {
+                        op: op_name,
+                        what: "input dimension 1".to_string(),
+                        got: *got,
+                        expected: *expected,
+                    }
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Combines each window of `input` into `accum`, pooling over the spatial dimensions of `input`.
+/// Each result element is the [reduction](ReductionKindAttr) of its accumulator element
+/// and the input elements of its window.
+///
+/// - `input` shape: `[N, C, x...]`.
+/// - `accum` and the result shape: `[N, C, y...]`.
+///
+/// where:
+/// - `N`: batch size.
+/// - `C`: number of channels.
+/// - `x...`: sizes of one or more spatial dimensions.
+/// - `k[i]`, `s[i]`, `d[i]`: window size, stride and dilation of spatial dimension `i`.
+/// - `y[i]`: [window_count] of `x[i]`.
+///
+/// ```text
+/// result[n, c, o...] = combine(accum[n, c, o...],
+///     input[n, c, o[i] * s[i] + t[i] * d[i]...] for each window element t...)
+/// ```
+///
+/// Note:
+/// - The input is not padded.
+/// - A dynamic size that does not match the shapes above is undefined behavior.
+///
+/// ## Operand(s)
+/// | operand | description |
+/// |-----|-------|
+/// | `input` | Input tensor of shape `[N, C, x...]`. |
+/// | `accum` | Accumulator tensor of shape `[N, C, y...]`. |
+///
+/// ## Result(s)
+/// | result | description |
+/// |-----|-------|
+/// | `result` | Tensor of shape `[N, C, y...]`. |
+#[pliron_op(
+    name = "tensor.pool",
+    format = "`<` attr($tensor_pool_kind, $ReductionKindAttr) `, ` attr($tensor_pool_params, $PoolParamsAttr) ` ` attr($tensor_window_params, $WindowParamsAttr) `> ` $0 `, ` $1 ` : ` type($0)",
+    interfaces = [
+        OneResultInterface,
+        ResultNOfType<0, RankedTensorType>,
+        NOpdsInterface<2>,
+        AllOperandsOfType<RankedTensorType>,
+    ],
+    attributes = (tensor_pool_kind: ReductionKindAttr, tensor_pool_params: PoolParamsAttr),
+)]
+pub struct PoolOp;
+
+impl PoolOp {
+    /// Create a new [PoolOp]. The result type is set to `accum`'s type.
+    pub fn new(
+        ctx: &mut Context,
+        kind: ReductionKindAttr,
+        params: PoolParamsAttr,
+        window_params: WindowParamsAttr,
+        input: Value,
+        accum: Value,
+    ) -> Self {
+        let op = Operation::new_op::<Self>(
+            ctx,
+            vec![accum.get_type(ctx)],
+            vec![input, accum],
+            vec![],
+            0,
+        );
+        op.set_attr_tensor_pool_kind(ctx, kind);
+        op.set_attr_tensor_pool_params(ctx, params);
+        op.set_window_params(ctx, window_params);
+        op
+    }
+
+    /// Get the [reduction kind](ReductionKindAttr).
+    pub fn reduction_kind(&self, ctx: &Context) -> ReductionKindAttr {
+        *self
+            .get_attr_tensor_pool_kind(ctx)
+            .expect("tensor.pool must have a reduction kind")
+    }
+
+    /// Get the pooling parameters.
+    pub fn params(&self, ctx: &Context) -> PoolParamsAttr {
+        self.get_attr_tensor_pool_params(ctx)
+            .expect("tensor.pool must have pooling parameters")
+            .clone()
+    }
+}
+
+#[op_interface_impl]
+impl WindowOpInterface<2> for PoolOp {
+    fn input_opd(&self, ctx: &Context) -> Use<Value> {
+        self.get_operation().deref(ctx).get_operand_as_use(0)
+    }
+
+    fn accum_opd(&self, ctx: &Context) -> Use<Value> {
+        self.get_operation().deref(ctx).get_operand_as_use(1)
+    }
+
+    fn verify_window_shape(&self, ctx: &Context) -> Result<()> {
+        if self.get_attr_tensor_pool_params(ctx).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::MissingAttr {
+                    op: self.get_opid().to_string(),
+                    attr: "pooling parameters",
+                }
+            );
+        }
+        Ok(())
+    }
+
+    fn window_shape(&self, ctx: &Context) -> Vec<Dimension> {
+        self.params(ctx)
+            .window
+            .into_iter()
+            .map(Dimension::Static)
+            .collect()
+    }
+}
+
+impl Verify for PoolOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        if self.get_attr_tensor_pool_kind(ctx).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::MissingAttr {
+                    op: self.get_opid().to_string(),
+                    attr: "reduction kind",
+                }
+            );
+        }
+        // The channels.
+        let input_ty = expect_shaped_type(ctx, self.input_opd(ctx).get_def(ctx));
+        let accum_ty = expect_shaped_type(ctx, self.accum_opd(ctx).get_def(ctx));
+        if let (Dimension::Static(got), Dimension::Static(expected)) =
+            (&accum_ty.shape()[1], &input_ty.shape()[1])
+            && got != expected
+        {
+            return verify_err!(
+                self.loc(ctx),
+                WindowOpVerifyErr::DimMismatch {
+                    op: self.get_opid().to_string(),
+                    what: "accum dimension 1".to_string(),
+                    got: *got,
+                    expected: *expected,
+                }
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Extract a narrow slice from a tensor.
 ///
 /// This operation extracts a contiguous slice from a tensor, specified by
@@ -1609,21 +2000,10 @@ impl Verify for ExtractSliceOp {
             .next()
             .expect("ExtractSliceOp must have at least one operand");
 
-        let source_ty_ptr = source_operand.get_type(ctx);
-        let source_ty_ref = source_ty_ptr.deref(ctx);
-        let source_ty = source_ty_ref
-            .downcast_ref::<RankedTensorType>()
-            .expect("ExtractSliceOp source must be a RankedTensorType");
+        let rank = expect_shaped_type(ctx, source_operand).rank();
 
-        let rank = source_ty.rank();
-
-        // Get result type and verify it's a ranked tensor with same rank as source
-        let result_ty_ptr = self.result_type(ctx);
-        let result_ty_ref = result_ty_ptr.deref(ctx);
-        let result_ty = result_ty_ref
-            .downcast_ref::<RankedTensorType>()
-            .expect("ExtractSliceOp result must be a RankedTensorType");
-        if result_ty.rank() != rank {
+        // Verify the result has the same rank as the source
+        if expect_shaped_type(ctx, self.get_result(ctx)).rank() != rank {
             return verify_err!(loc, ExtractSliceOpVerifyErr::ResultTypeMismatch);
         }
 
@@ -1722,14 +2102,7 @@ impl ExtractSliceOp {
         sizes: Vec<SliceParam>,
         steps: Vec<SliceParam>,
     ) -> Self {
-        let source_element_type = {
-            let source_ty_ptr = source.get_type(ctx);
-            let source_ty_ref = source_ty_ptr.deref(ctx);
-            let source_ty = source_ty_ref
-                .downcast_ref::<RankedTensorType>()
-                .expect("ExtractSliceOp source must be a RankedTensorType");
-            source_ty.element_type()
-        };
+        let source_element_type = expect_shaped_type(ctx, source).element_type();
 
         let result_shape = sizes
             .iter()
@@ -2026,17 +2399,8 @@ impl Verify for InsertSliceOp {
             .next()
             .expect("InsertSliceOp must have at least two operands");
 
-        let source_ty_ptr = source_operand.get_type(ctx);
-        let source_ty_ref = source_ty_ptr.deref(ctx);
-        let source_ty = source_ty_ref
-            .downcast_ref::<RankedTensorType>()
-            .expect("InsertSliceOp source must be a RankedTensorType");
-
-        let destination_ty_ptr = destination_operand.get_type(ctx);
-        let destination_ty_ref = destination_ty_ptr.deref(ctx);
-        let destination_ty = destination_ty_ref
-            .downcast_ref::<RankedTensorType>()
-            .expect("InsertSliceOp destination must be a RankedTensorType");
+        let source_ty = expect_shaped_type(ctx, source_operand);
+        let destination_ty = expect_shaped_type(ctx, destination_operand);
 
         let rank = source_ty.rank();
         if destination_ty.rank() != rank {
@@ -2371,15 +2735,11 @@ pub struct TransposeOp;
 impl TransposeOp {
     /// Create a new `TransposeOp` with the result type inferred.
     pub fn new(ctx: &mut Context, source: Value, permutation: Vec<usize>) -> Self {
-        let (element_type, shape) = {
-            let source_ty = source.get_type(ctx);
-            let source_ty = source_ty.deref(ctx);
-            let source_ty = source_ty
-                .downcast_ref::<RankedTensorType>()
-                .expect("tensor.transpose source must be ranked");
+        let (shape, element_type) = {
+            let source_ty = expect_shaped_type(ctx, source);
             (
-                source_ty.element_type(),
                 permute(source_ty.shape(), &permutation),
+                source_ty.element_type(),
             )
         };
         let result_type = RankedTensorType::get(ctx, element_type, shape);

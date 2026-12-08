@@ -26,7 +26,7 @@ use crate::memref::{
     attributes::{PermutationAttr, ReductionDimsAttr, ReductionKindAttr, ShapedTypeHandle},
     layout::{is_valid_permutation, permute},
     ops::YieldOp,
-    type_interfaces::{Dimension, MultiDimensionalType, ShapedType},
+    type_interfaces::{Dimension, MultiDimensionalType, ShapedType, expect_shaped_type},
     types::RankedMemrefType,
 };
 
@@ -151,13 +151,10 @@ pub trait CompatibleShapesOp<T: ShapedType>: AllResultsOfType<T> + AllOperandsOf
     /// are replaced with static dimensions if possible.
     fn compatible_shape(&self, ctx: &Context) -> Vec<Dimension> {
         let op_ref = self.get_operation().deref(ctx);
-        let shapes = op_ref.results().chain(op_ref.operands()).map(|v| {
-            let ty = v.get_type(ctx);
-            let ty_ref = ty.deref(ctx);
-            let shaped_ty = type_cast::<dyn ShapedType>(&*ty_ref)
-                .expect("Expected operand and result types to be of the specified ShapedType");
-            shaped_ty.shape().clone()
-        });
+        let shapes = op_ref
+            .results()
+            .chain(op_ref.operands())
+            .map(|v| expect_shaped_type(ctx, v).shape().clone());
         // Compute the compatible shape by merging all shapes.
         let mut compatible_shape: Option<Vec<Dimension>> = None;
         for shape in shapes {

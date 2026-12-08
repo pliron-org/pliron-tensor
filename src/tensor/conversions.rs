@@ -39,7 +39,7 @@ use pliron_common_dialects::{
         op_interfaces::YieldingRegions,
         ops::{ForOp, IfOp, NDForOp},
     },
-    index::ops::IndexConstantOp,
+    index::ops::{IndexAddOp, IndexConstantOp, IndexDivUOp, IndexMulOp},
 };
 use pliron_llvm::ops::{
     FPExtOp, FPToSIOp, FPToUIOp, FPTruncOp, SExtOp, SIToFPOp, TruncOp, UIToFPOp, ZExtOp,
@@ -54,6 +54,11 @@ use crate::{
         self, ToMemrefType,
         attributes::DenseElementsAttr,
         layout::{MemrefLayout, subview_layout, transpose_layout},
+        materialize::{
+            materialize_dim_size, materialize_dim_size_as_slice_param,
+            materialize_dynamic_dim_size, materialize_dynamic_dim_sizes, materialize_slice_param,
+            materialize_slice_param_product,
+        },
         op_interfaces::{
             DynamicDimensionOperandsOp, ElementWiseBinaryMemrefOpInterface,
             ElementWiseUnaryMemrefOpInterface, ReductionOpInterface, ReshapeOpInterface,
@@ -64,20 +69,25 @@ use crate::{
             MatMulOp as MemrefMatMulOp, ReshapeOp as MemrefReshapeOp, SliceParam,
             SubviewOp as MemrefSubviewOp, TransposeOp as MemrefTransposeOp, YieldOp,
         },
-        type_interfaces::{Dimension, MultiDimensionalType, ShapedType},
+        type_interfaces::{Dimension, MultiDimensionalType, ShapedType, expect_shaped_type},
         types::RankedMemrefType,
     },
     tensor::{
+        attributes::{ConvParamsAttr, PoolParamsAttr, ReductionKindAttr, WindowParamsAttr},
         bufferize::{
             Alias, AliasKind, BufferRelation, BufferizableOpInterface, BufferizerState,
-            materialize_dynamic_dim_size,
+            copy_to_identity_buffer,
         },
-        op_interfaces::{ElementWiseBinaryTensorOpInterface, ElementWiseUnaryTensorOpInterface},
+        op_interfaces::{
+            ElementWiseBinaryTensorOpInterface, ElementWiseUnaryTensorOpInterface,
+            WindowOpInterface,
+        },
         ops::{
-            AddOp, BatchMatMulOp, BroadcastOp, ConstantOp, DimOp, DivOp, ElementwiseCastOp, ExpOp,
-            ExtractOp, ExtractSliceOp as TensorExtractSliceOp, GenerateOp,
-            InsertSliceOp as TensorInsertSliceOp, LogOp, MatMulOp, MaxOp, MinOp, MulOp, ReduceOp,
-            ReshapeOp as TensorReshapeOp, SplatOp, SqrtOp, SubOp, TransposeOp as TensorTransposeOp,
+            AddOp, BatchMatMulOp, BroadcastOp, ConstantOp, ConvOp, DimOp, DivOp, ElementwiseCastOp,
+            ExpOp, ExtractOp, ExtractSliceOp as TensorExtractSliceOp, GenerateOp,
+            InsertSliceOp as TensorInsertSliceOp, LogOp, MatMulOp, MaxOp, MinOp, MulOp, PoolOp,
+            ReduceOp, ReshapeOp as TensorReshapeOp, SplatOp, SqrtOp, SubOp,
+            TransposeOp as TensorTransposeOp,
         },
         types::RankedTensorType,
     },
@@ -606,19 +616,7 @@ impl BufferizableOpInterface for ElementwiseCastOp {
             signedness.input_is_signed,
             signedness.result_is_signed,
         )?;
-        let input_shape = input_ty.deref(ctx).shape().clone();
-        let dynamic_dimensions = input_shape
-            .iter()
-            .enumerate()
-            .filter(|(_, dim)| matches!(dim, Dimension::Dynamic))
-            .map(|(i, _)| {
-                let index = IndexConstantOp::new(ctx, i);
-                rewriter.append_op(ctx, &index);
-                let dim = memref::ops::DimOp::new(ctx, input, index.get_result(ctx));
-                rewriter.append_op(ctx, &dim);
-                dim.get_result(ctx)
-            })
-            .collect::<Vec<_>>();
+        let dynamic_dimensions = materialize_dynamic_dim_sizes(ctx, rewriter, input);
         let alloc = bufferizer_state
             .tmm
             .create_memref_alloc(ctx, result_ty, dynamic_dimensions)?;
@@ -1327,47 +1325,31 @@ impl BufferizableOpInterface for BatchMatMulOp {
             return Ok(());
         }
         let batch_rank = rank - 2;
-
-        // Get the size of a dimension. A dynamic size is read with `memref.dim`.
-        fn dim_size(
-            ctx: &mut Context,
-            rewriter: &mut DialectConversionRewriter,
-            source: Value,
-            dim: usize,
-        ) -> Result<(SliceParam, Value)> {
-            let ty = TypedHandle::<RankedMemrefType>::from_handle(source.get_type(ctx), ctx)?;
-            let size = ty.deref(ctx).shape()[dim].clone();
-            Ok(match size {
-                Dimension::Static(v) => {
-                    let constant = IndexConstantOp::new(ctx, v);
-                    rewriter.append_op(ctx, &constant);
-                    (SliceParam::Static(v), constant.get_result(ctx))
-                }
-                Dimension::Dynamic => {
-                    let index = IndexConstantOp::new(ctx, dim);
-                    rewriter.append_op(ctx, &index);
-                    let dim_op = memref::ops::DimOp::new(ctx, source, index.get_result(ctx));
-                    rewriter.append_op(ctx, &dim_op);
-                    let size = dim_op.get_result(ctx);
-                    (SliceParam::Dynamic(size), size)
-                }
-            })
-        }
         // Get the subview sizes of one batch
-        let mut batch_sizes = |ctx: &mut Context, source: Value| -> Result<Vec<SliceParam>> {
+        let mut batch_sizes = |ctx: &mut Context, source: Value| -> Vec<SliceParam> {
             // 1 for each batch dimension,
             let mut sizes = vec![SliceParam::Static(1); batch_rank];
             // then the two matrix sizes.
-            sizes.push(dim_size(ctx, rewriter, source, rank - 2)?.0);
-            sizes.push(dim_size(ctx, rewriter, source, rank - 1)?.0);
-            Ok(sizes)
+            sizes.push(materialize_dim_size_as_slice_param(
+                ctx,
+                rewriter,
+                source,
+                rank - 2,
+            ));
+            sizes.push(materialize_dim_size_as_slice_param(
+                ctx,
+                rewriter,
+                source,
+                rank - 1,
+            ));
+            sizes
         };
-        let lhs_sizes = batch_sizes(ctx, lhs)?;
-        let rhs_sizes = batch_sizes(ctx, rhs)?;
-        let accum_sizes = batch_sizes(ctx, accum)?;
+        let lhs_sizes = batch_sizes(ctx, lhs);
+        let rhs_sizes = batch_sizes(ctx, rhs);
+        let accum_sizes = batch_sizes(ctx, accum);
         let bounds = (0..batch_rank)
-            .map(|dim| Ok(dim_size(ctx, rewriter, accum, dim)?.1))
-            .collect::<Result<Vec<_>>>()?;
+            .map(|dim| materialize_dim_size(ctx, rewriter, accum, dim))
+            .collect::<Vec<_>>();
 
         let zero = IndexConstantOp::new(ctx, 0);
         let one = IndexConstantOp::new(ctx, 1);
@@ -1411,6 +1393,535 @@ impl BufferizableOpInterface for BatchMatMulOp {
                 });
                 let matmul = MemrefMatMulOp::new(ctx, lhs, rhs, accum);
                 inserter.append_op(ctx, &matmul);
+            },
+            &mut state,
+        );
+        rewriter.append_op(ctx, &ndfor);
+        rewriter.replace_operation_with_values(ctx, self.get_operation(), vec![accum]);
+        Ok(())
+    }
+}
+
+/// Lowers `tensor.conv` to one `memref.matmul` per batch element and group,
+/// using im2col and accumulator aliasing.
+///
+/// ```text
+/// %r = tensor.conv <strides [1, 1] dilations [1, 1] group 1> %input, %filter, %accum
+///     : tensor<2x3x5x5xf32>   // %filter: tensor<4x3x2x2xf32>, %accum: tensor<2x4x4x4xf32>
+/// ```
+///
+/// becomes approximately:
+///
+/// ```text
+/// // Matrix views of the filter and the accumulator.
+/// %f2d = memref.reshape %filter : memref<4x12xf32>
+/// %acc3d = memref.reshape %accum : memref<2x4x16xf32>
+/// // One column per output position, holding its input window.
+/// // All iterations reuse this buffer.
+/// %col = memref.alloc : memref<3x2x2x4x4xf32>
+/// %col2d = memref.reshape %col : memref<12x16xf32>
+/// // Loop over the batch elements.
+/// // With several groups, this loop would also run over the groups,
+/// // using each group's filter rows and input channels.
+/// cf.ndfor %n = 0 to 2 {
+///   // Gather the input windows into `col` (im2col).
+///   memref.generate %col {
+///     ^bb0(%c, %t0, %t1, %o0, %o1):
+///       // %x0 = %o0 + %t0, %x1 = %o1 + %t1
+///       %v = memref.load %input[%n, %c, %x0, %x1]
+///       memref.yield %v
+///   }
+///   // Multiply the filter rows by `col` into the batch element's accumulator.
+///   %acc2d = memref.subview %acc3d [%n, 0, 0] [1, 4, 16] [1, 1, 1] drop [0]
+///   memref.matmul %f2d, %col2d, %acc2d
+/// }
+/// memref.dealloc %col
+/// // %r is replaced by %accum
+/// ```
+///
+/// A filter or accumulator with a non-identity layout is first copied into a new
+/// identity-layout buffer. A copied accumulator is copied back after the loop.
+#[op_interface_impl]
+impl BufferizableOpInterface for ConvOp {
+    fn operand_bufferizes_to_memory_read(&self, _ctx: &Context, _opd: Use<Value>) -> bool {
+        true
+    }
+
+    fn operand_bufferizes_to_memory_write(&self, ctx: &Context, opd: Use<Value>) -> bool {
+        self.accum_opd(ctx) == opd
+    }
+
+    fn get_operand_result_aliases(&self, ctx: &Context) -> Vec<Alias> {
+        // The result and the accumulator must alias.
+        vec![Alias {
+            operand: self.accum_opd(ctx),
+            result: self.get_result(ctx),
+            kind: AliasKind::Must,
+            relation: BufferRelation::Equivalent,
+        }]
+    }
+
+    fn rewrite(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        bufferizer_state: &mut BufferizerState,
+        _operands_info: &OperandsInfo,
+    ) -> Result<()> {
+        /// Get an identity [RankedMemrefType] with `element_type` and `shape`.
+        /// Also return the dynamic sizes in `shape`.
+        fn get_identity_memref_type_from_slice_params(
+            ctx: &Context,
+            element_type: TypeHandle,
+            shape: &[&SliceParam],
+        ) -> (TypedHandle<RankedMemrefType>, Vec<Value>) {
+            let dimensions = shape.iter().map(|size| size.dimension()).collect();
+            let dynamic_sizes = shape
+                .iter()
+                .filter_map(|size| match size {
+                    SliceParam::Static(_) => None,
+                    SliceParam::Dynamic(value) => Some(*value),
+                })
+                .collect();
+            (
+                RankedMemrefType::get(ctx, element_type, dimensions, None),
+                dynamic_sizes,
+            )
+        }
+
+        /// Insert code to reshape `identity_memref` to `shape`.
+        fn reshape_identity(
+            ctx: &mut Context,
+            rewriter: &mut DialectConversionRewriter,
+            identity_memref: Value,
+            shape: &[&SliceParam],
+        ) -> Result<Value> {
+            let identity_type =
+                TypedHandle::<RankedMemrefType>::from_handle(identity_memref.get_type(ctx), ctx)?;
+            let element_type = identity_type.deref(ctx).element_type();
+            let (result_type, dynamic_sizes) =
+                get_identity_memref_type_from_slice_params(ctx, element_type, shape);
+            let reshape = MemrefReshapeOp::new(ctx, identity_memref, dynamic_sizes, result_type);
+            rewriter.append_op(ctx, &reshape);
+            Ok(reshape.get_result(ctx))
+        }
+
+        let ConvParamsAttr { group } = self.params(ctx);
+        let WindowParamsAttr { strides, dilations } = self.window_params(ctx);
+        let input = self.input_opd(ctx).get_def(ctx);
+        let accum = self.accum_opd(ctx).get_def(ctx);
+        let accum_type = TypedHandle::<RankedMemrefType>::from_handle(accum.get_type(ctx), ctx)?;
+        let element_type = accum_type.deref(ctx).element_type();
+        let spatial_rank = accum_type.deref(ctx).rank() - 2;
+
+        // Note down newly inserted copies (into identity buffers) for deallocation later.
+        let mut copies = Vec::new();
+        // Copy `source` to an identity layout if it doesn't already have one.
+        let mut ensure_identity_buffer = |ctx: &mut Context, source: Value| -> Result<Value> {
+            let source_type =
+                TypedHandle::<RankedMemrefType>::from_handle(source.get_type(ctx), ctx)?;
+            if source_type.deref(ctx).layout().is_none() {
+                return Ok(source);
+            }
+            let copy = copy_to_identity_buffer(ctx, rewriter, bufferizer_state.tmm, source)?;
+            copies.push(copy);
+            Ok(copy)
+        };
+
+        // Matrix views need an identity layout.
+        let filter = ensure_identity_buffer(ctx, self.filter(ctx))?;
+        let accum_identity = ensure_identity_buffer(ctx, accum)?;
+
+        let batch = materialize_dim_size_as_slice_param(ctx, rewriter, accum_identity, 0);
+        let channels = materialize_dim_size_as_slice_param(ctx, rewriter, filter, 0);
+        let group_channels = materialize_dim_size_as_slice_param(ctx, rewriter, filter, 1);
+        let window = (0..spatial_rank)
+            .map(|i| materialize_dim_size_as_slice_param(ctx, rewriter, filter, i + 2))
+            .collect::<Vec<_>>();
+        let output = (0..spatial_rank)
+            .map(|i| materialize_dim_size_as_slice_param(ctx, rewriter, accum_identity, i + 2))
+            .collect::<Vec<_>>();
+        // The output channels of one group.
+        let group_size = match channels {
+            SliceParam::Static(channels) => SliceParam::Static(channels / group),
+            SliceParam::Dynamic(channels) => {
+                let group = IndexConstantOp::new(ctx, group);
+                rewriter.append_op(ctx, &group);
+                let div = IndexDivUOp::new(ctx, channels, group.get_result(ctx));
+                rewriter.append_op(ctx, &div);
+                SliceParam::Dynamic(div.get_result(ctx))
+            }
+        };
+        // The reduced dimension of the products: input channels and window elements.
+        let reduced = materialize_slice_param_product(
+            ctx,
+            rewriter,
+            &[std::slice::from_ref(&group_channels), &window[..]].concat(),
+        );
+        let positions = materialize_slice_param_product(ctx, rewriter, &output);
+
+        let filter_2d = reshape_identity(ctx, rewriter, filter, &[&channels, &reduced])?;
+        let accum_3d = reshape_identity(
+            ctx,
+            rewriter,
+            accum_identity,
+            &[&batch, &channels, &positions],
+        )?;
+        let col_sizes: Vec<_> = std::iter::once(&group_channels)
+            .chain(&window)
+            .chain(&output)
+            .collect();
+        let (col_type, col_dynamic_sizes) =
+            get_identity_memref_type_from_slice_params(ctx, element_type, &col_sizes);
+        let col = bufferizer_state
+            .tmm
+            .create_memref_alloc(ctx, col_type, col_dynamic_sizes)?;
+        rewriter.append_operation(ctx, col.get_operation());
+        let col = col.get_result(ctx);
+        let col_2d = reshape_identity(ctx, rewriter, col, &[&reduced, &positions])?;
+
+        // Loop over:
+        // - batch elements,
+        // - the groups, if there's more than one.
+        let zero = IndexConstantOp::new(ctx, 0);
+        let one = IndexConstantOp::new(ctx, 1);
+        rewriter.append_op(ctx, &zero);
+        rewriter.append_op(ctx, &one);
+        let mut upper_bounds = vec![materialize_slice_param(ctx, rewriter, &batch)];
+        let mut group_channel_counts = None;
+        if group > 1 {
+            let num_groups = IndexConstantOp::new(ctx, group);
+            rewriter.append_op(ctx, &num_groups);
+            upper_bounds.push(num_groups.get_result(ctx));
+            group_channel_counts = Some((
+                materialize_slice_param(ctx, rewriter, &group_channels),
+                materialize_slice_param(ctx, rewriter, &group_size),
+            ));
+        }
+        let loop_rank = upper_bounds.len();
+
+        struct LoopState {
+            input: Value,
+            col: Value,
+            col_2d: Value,
+            filter_2d: Value,
+            accum_3d: Value,
+            /// Input and output channels of one group as index values,
+            /// if there are several groups.
+            group_channel_counts: Option<(Value, Value)>,
+            group_size: SliceParam,
+            reduced: SliceParam,
+            positions: SliceParam,
+            strides: Vec<usize>,
+            dilations: Vec<usize>,
+            element_type: TypeHandle,
+        }
+        struct GatherState {
+            input: Value,
+            batch_index: Value,
+            channel_base: Option<Value>,
+            strides: Vec<usize>,
+            dilations: Vec<usize>,
+            element_type: TypeHandle,
+        }
+        let mut state = LoopState {
+            input,
+            col,
+            col_2d,
+            filter_2d,
+            accum_3d,
+            group_channel_counts,
+            group_size,
+            reduced,
+            positions,
+            strides,
+            dilations,
+            element_type,
+        };
+        let ndfor = NDForOp::new(
+            ctx,
+            vec![zero.get_result(ctx); loop_rank],
+            upper_bounds,
+            vec![one.get_result(ctx); loop_rank],
+            |ctx, state, inserter, indices| {
+                // The first input channel and output channel of the group.
+                let (channel_base, row_base) = match state.group_channel_counts {
+                    Some((group_channels, group_size)) => {
+                        let group_index = indices[1];
+                        let channel_base = IndexMulOp::new(ctx, group_index, group_channels);
+                        inserter.append_op(ctx, &channel_base);
+                        let row_base = IndexMulOp::new(ctx, group_index, group_size);
+                        inserter.append_op(ctx, &row_base);
+                        (
+                            Some(channel_base.get_result(ctx)),
+                            SliceParam::Dynamic(row_base.get_result(ctx)),
+                        )
+                    }
+                    None => (None, SliceParam::Static(0)),
+                };
+
+                // Gather the input elements of the batch element and group into `col`.
+                let gather = memref::ops::GenerateOp::new(
+                    ctx,
+                    state.col,
+                    |ctx, state, inserter, indices| {
+                        let spatial_rank = state.strides.len();
+                        let mut channel = indices[0];
+                        if let Some(channel_base) = state.channel_base {
+                            let add = IndexAddOp::new(ctx, channel_base, channel);
+                            inserter.append_op(ctx, &add);
+                            channel = add.get_result(ctx);
+                        }
+                        let mut input_indices = vec![state.batch_index, channel];
+                        for i in 0..spatial_rank {
+                            // `output * stride + window_element * dilation`
+                            let mut scaled = |ctx: &mut Context, index: Value, factor: usize| {
+                                if factor == 1 {
+                                    return index;
+                                }
+                                let factor = IndexConstantOp::new(ctx, factor);
+                                inserter.append_op(ctx, &factor);
+                                let mul = IndexMulOp::new(ctx, index, factor.get_result(ctx));
+                                inserter.append_op(ctx, &mul);
+                                mul.get_result(ctx)
+                            };
+                            let window_element = scaled(ctx, indices[1 + i], state.dilations[i]);
+                            let output =
+                                scaled(ctx, indices[1 + spatial_rank + i], state.strides[i]);
+                            let position = IndexAddOp::new(ctx, output, window_element);
+                            inserter.append_op(ctx, &position);
+                            input_indices.push(position.get_result(ctx));
+                        }
+                        let load = memref::ops::LoadOp::new(
+                            ctx,
+                            state.element_type,
+                            state.input,
+                            input_indices,
+                        );
+                        inserter.append_op(ctx, &load);
+                        load.get_result(ctx)
+                    },
+                    GatherState {
+                        input: state.input,
+                        batch_index: indices[0],
+                        channel_base,
+                        strides: state.strides.clone(),
+                        dilations: state.dilations.clone(),
+                        element_type: state.element_type,
+                    },
+                );
+                inserter.append_op(ctx, &gather);
+
+                // Multiply the group's filter rows and `col` into the accumulator.
+                let filter_rows = if channel_base.is_some() {
+                    let filter_rows = MemrefSubviewOp::new(
+                        ctx,
+                        state.filter_2d,
+                        vec![row_base.clone(), SliceParam::Static(0)],
+                        vec![state.group_size.clone(), state.reduced.clone()],
+                        vec![SliceParam::Static(1); 2],
+                        vec![],
+                    );
+                    inserter.append_op(ctx, &filter_rows);
+                    filter_rows.get_result(ctx)
+                } else {
+                    state.filter_2d
+                };
+                let accum_rows = MemrefSubviewOp::new(
+                    ctx,
+                    state.accum_3d,
+                    vec![
+                        SliceParam::Dynamic(indices[0]),
+                        row_base,
+                        SliceParam::Static(0),
+                    ],
+                    vec![
+                        SliceParam::Static(1),
+                        state.group_size.clone(),
+                        state.positions.clone(),
+                    ],
+                    vec![SliceParam::Static(1); 3],
+                    vec![0],
+                );
+                inserter.append_op(ctx, &accum_rows);
+                let matmul =
+                    MemrefMatMulOp::new(ctx, filter_rows, state.col_2d, accum_rows.get_result(ctx));
+                inserter.append_op(ctx, &matmul);
+            },
+            &mut state,
+        );
+        rewriter.append_op(ctx, &ndfor);
+
+        let col_dealloc = bufferizer_state.tmm.create_memref_dealloc(ctx, col)?;
+        rewriter.append_operation(ctx, col_dealloc.get_operation());
+        if accum_identity != accum {
+            let copy_back = MemrefCopyOp::new(ctx, accum, accum_identity);
+            rewriter.append_op(ctx, &copy_back);
+        }
+        for copy in copies {
+            let dealloc = bufferizer_state.tmm.create_memref_dealloc(ctx, copy)?;
+            rewriter.append_operation(ctx, dealloc.get_operation());
+        }
+        rewriter.replace_operation_with_values(ctx, self.get_operation(), vec![accum]);
+        Ok(())
+    }
+}
+
+/// Lowers `tensor.pool` to one `memref.reduce` per window, using accumulator aliasing.
+///
+/// ```text
+/// %r = tensor.pool <Max, window [2, 2] strides [2, 2] dilations [1, 1]> %input, %accum
+///     : tensor<2x3x2x2xf32>   // %input: tensor<2x3x4x4xf32>
+/// ```
+///
+/// becomes approximately:
+///
+/// ```text
+/// // Reduce the window at each output position.
+/// cf.ndfor (%o0, %o1) = (0, 0) to (2, 2) step (1, 1) {
+///   // %x0 = %o0 * 2, %x1 = %o1 * 2 (output position * stride)
+///   // The window at (%o0, %o1), for all batch elements and channels.
+///   // Its spatial steps come from the dilations.
+///   %window = memref.subview %input [0, 0, %x0, %x1] [2, 3, 2, 2] [1, 1, 1, 1]
+///   // The accumulator elements of the window.
+///   %out = memref.subview %accum [0, 0, %o0, %o1] [2, 3, 1, 1] [1, 1, 1, 1]
+///   // Combine the window into them.
+///   memref.reduce <Max> [2, 3] %window into %out
+/// }
+/// // %r is replaced by %accum
+/// ```
+#[op_interface_impl]
+impl BufferizableOpInterface for PoolOp {
+    fn operand_bufferizes_to_memory_read(&self, _ctx: &Context, _opd: Use<Value>) -> bool {
+        true
+    }
+
+    fn operand_bufferizes_to_memory_write(&self, ctx: &Context, opd: Use<Value>) -> bool {
+        self.accum_opd(ctx) == opd
+    }
+
+    fn get_operand_result_aliases(&self, ctx: &Context) -> Vec<Alias> {
+        // The result and the accumulator must alias.
+        vec![Alias {
+            operand: self.accum_opd(ctx),
+            result: self.get_result(ctx),
+            kind: AliasKind::Must,
+            relation: BufferRelation::Equivalent,
+        }]
+    }
+
+    fn rewrite(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        _bufferizer_state: &mut BufferizerState,
+        _operands_info: &OperandsInfo,
+    ) -> Result<()> {
+        let PoolParamsAttr { window } = self.params(ctx);
+        let WindowParamsAttr { strides, dilations } = self.window_params(ctx);
+        let input = self.input_opd(ctx).get_def(ctx);
+        let accum = self.accum_opd(ctx).get_def(ctx);
+        let spatial_rank = window.len();
+        // The input's batch and channel sizes are the same as those of the accumulator.
+        let batch_and_channels = [
+            materialize_dim_size_as_slice_param(ctx, rewriter, accum, 0),
+            materialize_dim_size_as_slice_param(ctx, rewriter, accum, 1),
+        ];
+        // Each window covers all batch elements and channels.
+        let window_sizes = batch_and_channels
+            .iter()
+            .cloned()
+            .chain(window.iter().map(|&size| SliceParam::Static(size)))
+            .collect::<Vec<_>>();
+        let window_steps = [1, 1]
+            .iter()
+            .chain(&dilations)
+            .map(|&step| SliceParam::Static(step))
+            .collect::<Vec<_>>();
+        // Each window combines into one accumulator element per batch element and channel.
+        let out_sizes = batch_and_channels
+            .into_iter()
+            .chain(std::iter::repeat_n(SliceParam::Static(1), spatial_rank))
+            .collect::<Vec<_>>();
+
+        // Reduce the window at each output position.
+        let zero = IndexConstantOp::new(ctx, 0);
+        let one = IndexConstantOp::new(ctx, 1);
+        rewriter.append_op(ctx, &zero);
+        rewriter.append_op(ctx, &one);
+        let upper_bounds = (0..spatial_rank)
+            .map(|i| materialize_dim_size(ctx, rewriter, accum, i + 2))
+            .collect::<Vec<_>>();
+
+        struct State {
+            input: Value,
+            accum: Value,
+            kind: ReductionKindAttr,
+            strides: Vec<usize>,
+            window_sizes: Vec<SliceParam>,
+            window_steps: Vec<SliceParam>,
+            out_sizes: Vec<SliceParam>,
+        }
+        let mut state = State {
+            input,
+            accum,
+            kind: self.reduction_kind(ctx),
+            strides,
+            window_sizes,
+            window_steps,
+            out_sizes,
+        };
+        let ndfor = NDForOp::new(
+            ctx,
+            vec![zero.get_result(ctx); spatial_rank],
+            upper_bounds,
+            vec![one.get_result(ctx); spatial_rank],
+            |ctx, state, inserter, positions| {
+                let mut window_offsets = vec![SliceParam::Static(0); 2];
+                let mut out_offsets = vec![SliceParam::Static(0); 2];
+                for (position, &stride) in positions.into_iter().zip(&state.strides) {
+                    // `position * stride`
+                    let offset = if stride == 1 {
+                        position
+                    } else {
+                        let stride = IndexConstantOp::new(ctx, stride);
+                        inserter.append_op(ctx, &stride);
+                        let mul = IndexMulOp::new(ctx, position, stride.get_result(ctx));
+                        inserter.append_op(ctx, &mul);
+                        mul.get_result(ctx)
+                    };
+                    window_offsets.push(SliceParam::Dynamic(offset));
+                    out_offsets.push(SliceParam::Dynamic(position));
+                }
+                // The window at this output position.
+                let window = MemrefSubviewOp::new(
+                    ctx,
+                    state.input,
+                    window_offsets,
+                    state.window_sizes.clone(),
+                    state.window_steps.clone(),
+                    vec![],
+                );
+                inserter.append_op(ctx, &window);
+                // The accumulator elements of the window.
+                let out = MemrefSubviewOp::new(
+                    ctx,
+                    state.accum,
+                    out_offsets,
+                    state.out_sizes.clone(),
+                    vec![SliceParam::Static(1); state.out_sizes.len()],
+                    vec![],
+                );
+                inserter.append_op(ctx, &out);
+                // Combine the window into them.
+                let reduce = memref::ops::ReduceOp::new(
+                    ctx,
+                    state.kind,
+                    (2..state.out_sizes.len()).collect(),
+                    window.get_result(ctx),
+                    out.get_result(ctx),
+                );
+                inserter.append_op(ctx, &reduce);
             },
             &mut state,
         );
@@ -1556,11 +2067,7 @@ impl BufferizableOpInterface for TensorExtractSliceOp {
         _result: Value,
         operand_layout: &dyn Fn(Use<Value>) -> MemrefLayout,
     ) -> MemrefLayout {
-        let source = self.source(ctx).get_type(ctx);
-        let source = source.deref(ctx);
-        let shape = type_cast::<dyn ShapedType>(&*source)
-            .expect("Slice source must be shaped")
-            .shape();
+        let source_ty = expect_shaped_type(ctx, self.source(ctx));
         let dimensions = |params: Vec<memref::ops::SliceParam>| {
             params
                 .iter()
@@ -1568,7 +2075,7 @@ impl BufferizableOpInterface for TensorExtractSliceOp {
                 .collect::<Vec<_>>()
         };
         subview_layout(
-            shape,
+            source_ty.shape(),
             &operand_layout(self.get_operation().deref(ctx).get_operand_as_use(0)),
             &dimensions(self.slice_offsets(ctx)),
             &dimensions(self.slice_sizes(ctx)),
@@ -1714,12 +2221,7 @@ impl BufferizableOpInterface for TensorReshapeOp {
             source
         } else {
             // Reshape needs an identity layout source.
-            crate::tensor::bufferize::copy_to_identity_buffer(
-                ctx,
-                rewriter,
-                bufferizer_state.tmm,
-                source,
-            )?
+            copy_to_identity_buffer(ctx, rewriter, bufferizer_state.tmm, source)?
         };
         let memref_reshape =
             MemrefReshapeOp::new(ctx, source, self.get_dynamic_dimensions(ctx), result_ty);
@@ -1767,13 +2269,9 @@ impl BufferizableOpInterface for TensorTransposeOp {
         _result: Value,
         operand_layout: &dyn Fn(Use<Value>) -> MemrefLayout,
     ) -> MemrefLayout {
-        let source = self.source(ctx).get_type(ctx);
-        let source = source.deref(ctx);
-        let shape = type_cast::<dyn ShapedType>(&*source)
-            .expect("Transpose source must be shaped")
-            .shape();
+        let source_ty = expect_shaped_type(ctx, self.source(ctx));
         transpose_layout(
-            shape,
+            source_ty.shape(),
             &operand_layout(self.get_operation().deref(ctx).get_operand_as_use(0)),
             &self.permutation(ctx),
         )

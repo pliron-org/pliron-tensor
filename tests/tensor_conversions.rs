@@ -432,6 +432,37 @@ fn test_tracked_tmm_from_rust() {
         expected
     );
 
+    // tensor.conv must give the correct values, and deallocate its temporary buffers:
+    // the gathered input elements and the identity copy of the sliced filter.
+    let num_allocations = tmm.tracked_allocations().len();
+    // The convolution writes the accumulator in place, so it must be in writable memory.
+    let accum_data = vec![10i64, 20];
+    let mut conv_res_ir_descr = output_tensor::<i64>(&[1, 1, 2]).build_ir_descriptor();
+    let conv = unsafe {
+        lookup_lljit_fn::<extern "C" fn(*const u8, *const u8, *const u8, *mut u8) -> ()>(
+            &jit,
+            "test_conv_tracked",
+        )
+    };
+    conv(
+        input_tensor(&[1, 1, 3], &[1i64, 2, 3])
+            .build_ir_descriptor()
+            .as_ptr(),
+        input_tensor(&[1, 1, 3], &[9i64, 4, 5])
+            .build_ir_descriptor()
+            .as_ptr(),
+        input_tensor(&[1, 1, 2], &accum_data)
+            .build_ir_descriptor()
+            .as_ptr(),
+        conv_res_ir_descr.as_mut_ptr(),
+    );
+    assert_eq!(tmm.tracked_allocations().len(), num_allocations);
+    assert_eq!(
+        unsafe { output_data::<i64>(&conv_res_ir_descr, 3) },
+        // [10 + (1·4 + 2·5), 20 + (2·4 + 3·5)]
+        [24, 43]
+    );
+
     tmm.free_all();
     assert_eq!(tmm.tracked_allocations().len(), 0);
 }
@@ -987,15 +1018,14 @@ fn test_transpose() {
     );
 }
 
-/// Batch multiplication must read and write the correct elements
-/// through non-identity operand layouts.
+/// Batch multiplication, convolution and pooling must read and write the correct elements.
 #[test]
-fn test_batch_matmul_strided() {
-    let input = include_str!("resources/test_batch_matmul_strided.input.plir");
+fn test_batch_matmul_conv_and_pool() {
+    let input = include_str!("resources/test_batch_matmul_conv_and_pool.input.plir");
     let ctx = &mut Context::new();
     let (jit, ir) = compile_and_jit(ctx, &mut MallocFreeTMM, input);
     assert_module_round_trips(&ir);
-    expect_file!["resources/test_batch_matmul_strided.expect.plir"].assert_eq(&ir);
+    expect_file!["resources/test_batch_matmul_conv_and_pool.expect.plir"].assert_eq(&ir);
     let a_data: Vec<i64> = (1..=32).collect();
     let b_data: Vec<i64> = (33..=64).collect();
     let c_data: Vec<i64> = (0..32).collect();
@@ -1027,9 +1057,225 @@ fn test_batch_matmul_strided() {
     };
     f(a.as_ptr(), b.as_ptr(), c.as_ptr(), output.as_mut_ptr());
     assert_eq!(unsafe { output_data::<i64>(&output, 3) }, expected);
+
+    let conv_fn = |name| unsafe {
+        lookup_fn::<extern "C" fn(*const u8, *const u8, *const u8, *mut u8)>(&jit, name)
+    };
+    // A grouped 2-D convolution with strides, dilations and a dynamic batch size
+    // must add the products of each group's channels to the accumulator.
+    let input = Tensor::new(&[2, 4, 5, 6], |i| (i as i64 * 7) % 23 - 11);
+    let filter = Tensor::new(&[4, 2, 2, 3], |i| (i as i64 * 5) % 7 - 3);
+    let accum = Tensor::new(&[2, 4, 3, 2], |i| i as i64);
+    let expected = conv_reference(&input, &filter, &accum, (&[1, 2], &[2, 1]), 2);
+    let mut output = output_tensor::<i64>(&accum.shape).build_ir_descriptor();
+    conv_fn("test_conv")(
+        input.descriptor().as_ptr(),
+        filter.descriptor().as_ptr(),
+        accum.descriptor().as_ptr(),
+        output.as_mut_ptr(),
+    );
+    assert_eq!(
+        unsafe { output_data::<i64>(&output, 4) },
+        expected.data,
+        "test_conv"
+    );
+
+    // A 1-D convolution whose input, filter and accumulator are slices
+    // must read and write the elements of the slices.
+    let input = Tensor::new(&[1, 3, 6], |i| (i as i64 * 3) % 11 - 5);
+    let filter = Tensor::new(&[3, 2, 3], |i| (i as i64 * 5) % 7 - 3);
+    let accum = Tensor::new(&[1, 3, 8], |i| 100 * i as i64);
+    let expected = conv_reference(
+        &input.slice(&[0, 1, 0], &[1, 2, 6]),
+        &filter.slice(&[0, 0, 1], &[3, 2, 2]),
+        &accum.slice(&[0, 0, 1], &[1, 3, 5]),
+        (&[1], &[1]),
+        1,
+    );
+    let mut output = output_tensor::<i64>(&expected.shape).build_ir_descriptor();
+    conv_fn("test_conv_strided")(
+        input.descriptor().as_ptr(),
+        filter.descriptor().as_ptr(),
+        accum.descriptor().as_ptr(),
+        output.as_mut_ptr(),
+    );
+    assert_eq!(
+        unsafe { output_data::<i64>(&output, 3) },
+        expected.data,
+        "test_conv_strided"
+    );
+
+    let pool_fn =
+        |name| unsafe { lookup_fn::<extern "C" fn(*const u8, *const u8, *mut u8)>(&jit, name) };
+    // A 2-D max pooling with strides, dilations and a dynamic batch size
+    // must combine the initial value and the window elements of each output position.
+    let input = Tensor::new(&[2, 2, 5, 5], |i| (i as i64 * 7) % 23 - 11);
+    let init = Tensor::new(&[2, 2, 2, 3], |i| if i % 5 == 0 { 9 } else { i64::MIN });
+    let expected = pool_reference(&input, &init, (&[2, 2], &[2, 1], &[1, 2]), i64::max);
+    let mut output = output_tensor::<i64>(&init.shape).build_ir_descriptor();
+    pool_fn("test_pool_max")(
+        input.descriptor().as_ptr(),
+        init.descriptor().as_ptr(),
+        output.as_mut_ptr(),
+    );
+    assert_eq!(
+        unsafe { output_data::<i64>(&output, 4) },
+        expected.data,
+        "test_pool_max"
+    );
+
+    // A 1-D sum pooling of an input slice must read the elements of the slice.
+    let input = Tensor::new(&[1, 2, 7], |i| i as i64 * i as i64);
+    let init = Tensor::new(&[1, 2, 2], |i| 1000 * i as i64);
+    let expected = pool_reference(
+        &input.slice(&[0, 0, 1], &[1, 2, 6]),
+        &init,
+        (&[3], &[3], &[1]),
+        |a, b| a + b,
+    );
+    let mut output = output_tensor::<i64>(&init.shape).build_ir_descriptor();
+    pool_fn("test_pool_sum_strided")(
+        input.descriptor().as_ptr(),
+        init.descriptor().as_ptr(),
+        output.as_mut_ptr(),
+    );
+    assert_eq!(
+        unsafe { output_data::<i64>(&output, 3) },
+        expected.data,
+        "test_pool_sum_strided"
+    );
 }
 
-/// Call the reduction `name`, which reduces `reduced_dims` of `input` (of `shape`)
+/// A row-major tensor of `i64` elements, for reference computations.
+struct Tensor {
+    shape: Vec<usize>,
+    data: Vec<i64>,
+}
+
+impl Tensor {
+    /// Create a tensor of `shape` with `element(i)` at row-major position `i`.
+    fn new(shape: &[usize], element: impl Fn(usize) -> i64) -> Self {
+        let size = shape.iter().product();
+        Tensor {
+            shape: shape.to_vec(),
+            data: (0..size).map(element).collect(),
+        }
+    }
+
+    /// Row-major position of `index`.
+    fn position(&self, index: &[usize]) -> usize {
+        index
+            .iter()
+            .zip(&self.shape)
+            .fold(0, |position, (i, size)| position * size + i)
+    }
+
+    fn get(&self, index: &[usize]) -> i64 {
+        self.data[self.position(index)]
+    }
+
+    /// All indices of the tensor, in row-major order.
+    fn indices(&self) -> Vec<Vec<usize>> {
+        all_indices(&self.shape)
+    }
+
+    /// The slice with unit steps at `offsets`, of shape `sizes`.
+    fn slice(&self, offsets: &[usize], sizes: &[usize]) -> Self {
+        let indices = all_indices(sizes);
+        Tensor::new(sizes, |i| {
+            let index: Vec<usize> = indices[i].iter().zip(offsets).map(|(i, o)| i + o).collect();
+            self.get(&index)
+        })
+    }
+
+    fn descriptor(&self) -> Vec<u8> {
+        input_tensor(&self.shape, &self.data).build_ir_descriptor()
+    }
+}
+
+/// All indices of `shape`, in row-major order.
+fn all_indices(shape: &[usize]) -> Vec<Vec<usize>> {
+    shape.iter().fold(vec![vec![]], |prefixes, &size| {
+        prefixes
+            .into_iter()
+            .flat_map(|prefix| {
+                (0..size).map(move |i| {
+                    let mut index = prefix.clone();
+                    index.push(i);
+                    index
+                })
+            })
+            .collect()
+    })
+}
+
+/// Calculate the input index of `window_element` in the window of `output_index`,
+/// in `input_channel`.
+fn window_input_index(
+    output_index: &[usize],
+    input_channel: usize,
+    window_element: &[usize],
+    (strides, dilations): (&[usize], &[usize]),
+) -> Vec<usize> {
+    let mut index = vec![output_index[0], input_channel];
+    for i in 0..window_element.len() {
+        index.push(output_index[2 + i] * strides[i] + window_element[i] * dilations[i]);
+    }
+    index
+}
+
+/// Reference result of `tensor.conv`.
+fn conv_reference(
+    input: &Tensor,
+    filter: &Tensor,
+    accum: &Tensor,
+    params: (&[usize], &[usize]),
+    group: usize,
+) -> Tensor {
+    let group_size = filter.shape[0] / group;
+    let group_channels = filter.shape[1];
+    let window_elements = all_indices(&filter.shape[2..]);
+    let outputs = accum.indices();
+    Tensor::new(&accum.shape, |i| {
+        let output = &outputs[i];
+        let m = output[1];
+        let channel_base = (m / group_size) * group_channels;
+        let mut sum = accum.get(output);
+        for c in 0..group_channels {
+            for window_element in &window_elements {
+                let input_index =
+                    window_input_index(output, channel_base + c, window_element, params);
+                let filter_index: Vec<usize> =
+                    [m, c].iter().chain(window_element).copied().collect();
+                sum += input.get(&input_index) * filter.get(&filter_index);
+            }
+        }
+        sum
+    })
+}
+
+/// Reference result of `tensor.pool`.
+fn pool_reference(
+    input: &Tensor,
+    init: &Tensor,
+    (window, strides, dilations): (&[usize], &[usize], &[usize]),
+    combine: impl Fn(i64, i64) -> i64,
+) -> Tensor {
+    let window_elements = all_indices(window);
+    let outputs = init.indices();
+    Tensor::new(&init.shape, |i| {
+        let output = &outputs[i];
+        window_elements
+            .iter()
+            .fold(init.get(output), |acc, window_element| {
+                let index =
+                    window_input_index(output, output[1], window_element, (strides, dilations));
+                combine(acc, input.get(&index))
+            })
+    })
+}
+
+/// Call `name` to reduce `reduced_dims` of `input` (of `shape`)
 /// into `init`, and compare the result with [reduce_reference].
 fn check_reduce<T: TestElement>(
     jit: &SimpleJIT,
@@ -1049,7 +1295,7 @@ fn check_reduce<T: TestElement>(
         .collect();
     let expected = reduce_reference(shape, input, reduced_dims, init, combine);
 
-    // The reduction may write the initial value in place, so the call gets a copy.
+    // The reduction may write `init` in place, so pass it a copy of the caller's slice.
     let init = init.to_vec();
     let input_descr = input_tensor(shape, input).build_ir_descriptor();
     let init_descr = input_tensor(&accum_shape, &init).build_ir_descriptor();
