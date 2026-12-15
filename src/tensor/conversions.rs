@@ -84,7 +84,7 @@ use crate::{
         },
         ops::{
             AddOp, BatchMatMulOp, BroadcastOp, ConstantOp, ConvOp, DimOp, DivOp, ElementwiseCastOp,
-            ExpOp, ExtractOp, ExtractSliceOp as TensorExtractSliceOp, GenerateOp,
+            EmptyOp, ExpOp, ExtractOp, ExtractSliceOp as TensorExtractSliceOp, GenerateOp,
             InsertSliceOp as TensorInsertSliceOp, LogOp, MatMulOp, MaxOp, MinOp, MulOp, PoolOp,
             ReduceOp, ReshapeOp as TensorReshapeOp, SplatOp, SqrtOp, SubOp,
             TransposeOp as TensorTransposeOp,
@@ -545,6 +545,48 @@ impl BufferizableOpInterface for BroadcastOp {
             },
         );
         rewriter.append_op(ctx, &generate);
+        rewriter.replace_operation(ctx, self.get_operation(), alloc.get_operation());
+        Ok(())
+    }
+}
+
+/// Lowers an empty tensor to a new uninitialized buffer:
+///
+/// ```text
+/// %result = tensor.empty %rows : tensor<?x8xf32>
+/// ```
+///
+/// becomes:
+///
+/// ```text
+/// %result = memref.alloc(%rows) : memref<?x8xf32>
+/// ```
+#[op_interface_impl]
+impl BufferizableOpInterface for EmptyOp {
+    fn operand_bufferizes_to_memory_read(&self, _ctx: &Context, _opd: Use<Value>) -> bool {
+        false
+    }
+    fn operand_bufferizes_to_memory_write(&self, _ctx: &Context, _opd: Use<Value>) -> bool {
+        false
+    }
+    fn get_operand_result_aliases(&self, _ctx: &Context) -> Vec<Alias> {
+        vec![]
+    }
+
+    fn rewrite(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        bufferizer_state: &mut BufferizerState,
+        _operands_info: &OperandsInfo,
+    ) -> Result<()> {
+        let result_ty = tensor_type_to_memref_type(self.get_result(ctx).get_type(ctx), ctx)?;
+        let alloc = bufferizer_state.tmm.create_memref_alloc(
+            ctx,
+            result_ty,
+            self.get_dynamic_dimensions(ctx),
+        )?;
+        rewriter.append_operation(ctx, alloc.get_operation());
         rewriter.replace_operation(ctx, self.get_operation(), alloc.get_operation());
         Ok(())
     }

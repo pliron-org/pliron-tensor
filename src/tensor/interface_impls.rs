@@ -45,8 +45,8 @@ use crate::{
         op_interfaces::{ElementWiseBinaryTensorOpInterface, ElementWiseUnaryTensorOpInterface},
         ops::{
             AddOp, BatchMatMulOp, BroadcastOp, ConstantOp, ConvOp, DimOp, DivOp, ElementwiseCastOp,
-            ExpOp, ExtractOp, ExtractSliceOp, GenerateOp, InsertSliceOp, LogOp, MatMulOp, MaxOp,
-            MinOp, MulOp, PoolOp, ReduceOp, ReshapeOp, SplatOp, SqrtOp, SubOp, TransposeOp,
+            EmptyOp, ExpOp, ExtractOp, ExtractSliceOp, GenerateOp, InsertSliceOp, LogOp, MatMulOp,
+            MaxOp, MinOp, MulOp, PoolOp, ReduceOp, ReshapeOp, SplatOp, SqrtOp, SubOp, TransposeOp,
         },
         types::RankedTensorType,
     },
@@ -59,6 +59,7 @@ pub const MAX_FOLD_ELEMENTS: usize = 1024;
 impl_no_self_side_effects!(
     ConstantOp,
     BroadcastOp,
+    EmptyOp,
     SplatOp,
     ElementwiseCastOp,
     GenerateOp,

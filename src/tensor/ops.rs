@@ -166,7 +166,7 @@ impl Verify for ConstantOp {
 /// | operand | description |
 /// |-----|-------|
 /// | `source` | The ranked tensor to broadcast. |
-/// | `dynamic_dimensions` | One [Index](IndexType) operand per dynamic result dimension, in result-dimension order. |
+/// | `dynamic_dimensions` | One [Index](IndexType) operand per dynamic result dimension. |
 ///
 /// ### Result(s)
 /// | result | description |
@@ -200,10 +200,8 @@ pub enum BroadcastOpVerifyErr {
 }
 
 impl BroadcastOp {
-    /// Create a broadcast from `source` to `result_type`.
-    ///
-    /// The runtime sizes of `result_type`'s dynamic dimensions are
-    /// set to `dynamic_dimensions`.
+    /// Create a broadcast from `source` to `result_type`, using
+    /// `dynamic_dimensions` as the runtime sizes of the result's dynamic dimensions.
     pub fn new(
         ctx: &mut Context,
         source: Value,
@@ -236,13 +234,57 @@ impl Verify for BroadcastOp {
     }
 }
 
+/// Create a ranked tensor with unspecified elements.
+/// See MLIR's [EmptyOp](https://mlir.llvm.org/docs/Dialects/TensorOps/#tensorempty-tensoremptyop).
+///
+/// ### Operand(s)
+/// | operand | description |
+/// |-----|-------|
+/// | `dynamic_dimensions` | One [Index](IndexType) operand per dynamic result dimension. |
+///
+/// ### Result(s)
+/// | result | description |
+/// |-----|-------|
+/// | `result` | A ranked tensor with unspecified elements. |
+#[pliron_op(
+    name = "tensor.empty",
+    format = "operands(CharSpace(`,`)) ` : ` type($0)",
+    interfaces = [
+        OneResultInterface,
+        ResultNOfType<0, RankedTensorType>,
+        AllOperandsOfType<IndexType>,
+        ResultNImplsTy<0, dyn ShapedType>,
+    ],
+    verifier = "succ",
+)]
+pub struct EmptyOp;
+
+#[op_interface_impl]
+impl DynamicDimensionOperandsOp for EmptyOp {
+    fn get_dynamic_dimensions(&self, ctx: &Context) -> Vec<Value> {
+        self.get_operation().deref(ctx).operands().collect()
+    }
+}
+
+impl EmptyOp {
+    /// Create a tensor of `result_type` with unspecified elements, using
+    /// `dynamic_dimensions` as the runtime sizes of its dynamic dimensions.
+    pub fn new(
+        ctx: &mut Context,
+        dynamic_dimensions: Vec<Value>,
+        result_type: TypedHandle<RankedTensorType>,
+    ) -> Self {
+        Operation::new_op::<Self>(ctx, vec![result_type.into()], dynamic_dimensions, vec![], 0)
+    }
+}
+
 /// Fill every element of a ranked tensor with the same scalar value.
 ///
 /// ### Operand(s)
 /// | operand | description |
 /// |-----|-------|
 /// | `value` | The scalar value to replicate. Its type must equal the result element type. |
-/// | `dynamic_dimensions` | One [Index](IndexType) operand per dynamic result dimension, in result-dimension order. |
+/// | `dynamic_dimensions` | One [Index](IndexType) operand per dynamic result dimension. |
 ///
 /// ### Result(s)
 /// | result | description |
@@ -268,9 +310,8 @@ impl DynamicDimensionOperandsOp for SplatOp {
 }
 
 impl SplatOp {
-    /// Create a splat tensor of `result_type` filled with `value`.
-    /// `dynamic_dimensions` supplies the runtime sizes of the dynamic
-    /// dimensions in `result_type`.
+    /// Create a splat tensor of `result_type` filled with `value`, using
+    /// `dynamic_dimensions` as the runtime sizes of its dynamic dimensions.
     pub fn new(
         ctx: &mut Context,
         value: Value,

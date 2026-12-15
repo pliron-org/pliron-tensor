@@ -41,5 +41,19 @@ builtin.module @test_module {
                 };
                 llvm.store *out_p <- result;
                 llvm.return
+        };
+        llvm.func @test_insert_slices_into_empty: llvm.func <llvm.void (llvm.ptr(0), llvm.ptr(0), llvm.ptr(0)) variadic = false> [] {
+            ^entry(top_p: llvm.ptr(0), bottom_p: llvm.ptr(0), out_p: llvm.ptr(0)):
+                top = llvm.load top_p : tensor.ranked<?x2:builtin.integer i64>;
+                bottom = llvm.load bottom_p : tensor.ranked<?x2:builtin.integer i64>;
+                c0 = index.constant <index.constant 0> : index.index;
+                top_rows = tensor.dim top, c0 : index.index;
+                bottom_rows = tensor.dim bottom, c0 : index.index;
+                rows = index.add top_rows, bottom_rows : index.index;
+                empty = tensor.empty rows : tensor.ranked<?x2:builtin.integer i64>;
+                partial = tensor.insert_slice top into empty [0, 0] [top_rows, 2] [1, 1] : tensor.ranked<?x2:builtin.integer i64>;
+                stacked = tensor.insert_slice bottom into partial [top_rows, 0] [bottom_rows, 2] [1, 1] : tensor.ranked<?x2:builtin.integer i64>;
+                llvm.store *out_p <- stacked;
+                llvm.return
         }
 }

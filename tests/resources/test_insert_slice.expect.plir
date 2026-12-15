@@ -7,8 +7,8 @@ builtin.module @test_module
       ^entry_block2v1(src_p_v0: llvm.ptr (0), dst_p_v1: llvm.ptr (0), out_p_v2: llvm.ptr (0)) !0:
         src_v3 = llvm.load src_p_v0  : memref.ranked <5x10 : builtin.integer i64> !1;
         dst_v4 = llvm.load dst_p_v1  : memref.ranked <10x20 : builtin.integer i64> !2;
-        v33 = memref.subview dst_v4 [0, 2] [5, 10] [1, 2] : memref.ranked <5x10 : builtin.integer i64, strided<[20, 2], offset: 2>>;
-        memref.copy v33 <- src_v3;
+        v45 = memref.subview dst_v4 [0, 2] [5, 10] [1, 2] : memref.ranked <5x10 : builtin.integer i64, strided<[20, 2], offset: 2>>;
+        memref.copy v45 <- src_v3;
         llvm.store *out_p_v2 <- dst_v4 ;
         llvm.return 
     };
@@ -18,11 +18,11 @@ builtin.module @test_module
       ^entry_block3v1(src_p_v6: llvm.ptr (0), dst_p_v7: llvm.ptr (0), out_updated_p_v8: llvm.ptr (0), out_dst_p_v9: llvm.ptr (0)) !3:
         src_v10 = llvm.load src_p_v6  : memref.ranked <5x10 : builtin.integer i64> !4;
         dst_v11 = llvm.load dst_p_v7  : memref.ranked <10x20 : builtin.integer i64> !5;
-        updated_v34 = memref.alloc  : memref.ranked <10x20 : builtin.integer i64> !6;
-        memref.copy updated_v34 <- dst_v11;
-        v35 = memref.subview updated_v34 [0, 2] [5, 10] [1, 2] : memref.ranked <5x10 : builtin.integer i64, strided<[20, 2], offset: 2>>;
-        memref.copy v35 <- src_v10;
-        llvm.store *out_updated_p_v8 <- updated_v34 ;
+        updated_v46 = memref.alloc  : memref.ranked <10x20 : builtin.integer i64> !6;
+        memref.copy updated_v46 <- dst_v11;
+        v47 = memref.subview updated_v46 [0, 2] [5, 10] [1, 2] : memref.ranked <5x10 : builtin.integer i64, strided<[20, 2], offset: 2>>;
+        memref.copy v47 <- src_v10;
+        llvm.store *out_updated_p_v8 <- updated_v46 ;
         llvm.store *out_dst_p_v9 <- dst_v11 ;
         llvm.return 
     };
@@ -32,12 +32,12 @@ builtin.module @test_module
       ^entry_block4v1(t_p_v13: llvm.ptr (0), small_p_v14: llvm.ptr (0), out_u_p_v15: llvm.ptr (0), out_t_p_v16: llvm.ptr (0)) !7:
         t_v17 = llvm.load t_p_v13  : memref.ranked <4x4 : builtin.integer i64> !8;
         small_v18 = llvm.load small_p_v14  : memref.ranked <2x2 : builtin.integer i64> !9;
-        s_v36 = memref.subview t_v17 [0, 0] [2, 2] [1, 1] : memref.ranked <2x2 : builtin.integer i64, strided<[4, 1], offset: 0>> !10;
-        u_v37 = memref.alloc  : memref.ranked <2x2 : builtin.integer i64> !11;
-        memref.copy u_v37 <- s_v36;
-        v38 = memref.subview u_v37 [0, 0] [2, 2] [1, 1] : memref.ranked <2x2 : builtin.integer i64>;
-        memref.copy v38 <- small_v18;
-        llvm.store *out_u_p_v15 <- u_v37 ;
+        s_v48 = memref.subview t_v17 [0, 0] [2, 2] [1, 1] : memref.ranked <2x2 : builtin.integer i64, strided<[4, 1], offset: 0>> !10;
+        u_v49 = memref.alloc  : memref.ranked <2x2 : builtin.integer i64> !11;
+        memref.copy u_v49 <- s_v48;
+        v50 = memref.subview u_v49 [0, 0] [2, 2] [1, 1] : memref.ranked <2x2 : builtin.integer i64>;
+        memref.copy v50 <- small_v18;
+        llvm.store *out_u_p_v15 <- u_v49 ;
         llvm.store *out_t_p_v16 <- t_v17 ;
         llvm.return 
     };
@@ -52,16 +52,34 @@ builtin.module @test_module
         result_v28 = cf.for c0_v26 to c1_v27 step c1_v27 (dst_v25) 
         {
           ^entry_block6v1(i_v29: index.index , acc_v30: memref.ranked <10x20 : builtin.integer i64>) !17:
-            updated_v39 = memref.alloc  : memref.ranked <10x20 : builtin.integer i64> !18;
-            memref.copy updated_v39 <- acc_v30;
-            v40 = memref.subview updated_v39 [0, 2] [5, 10] [1, 2] : memref.ranked <5x10 : builtin.integer i64, strided<[20, 2], offset: 2>>;
-            memref.copy v40 <- src_v24;
-            sum_v41 = memref.alloc  : memref.ranked <10x20 : builtin.integer i64> !19;
-            memref.add sum_v41 <- updated_v39 + dst_v25;
-            cf.yield sum_v41
+            updated_v51 = memref.alloc  : memref.ranked <10x20 : builtin.integer i64> !18;
+            memref.copy updated_v51 <- acc_v30;
+            v52 = memref.subview updated_v51 [0, 2] [5, 10] [1, 2] : memref.ranked <5x10 : builtin.integer i64, strided<[20, 2], offset: 2>>;
+            memref.copy v52 <- src_v24;
+            sum_v53 = memref.alloc  : memref.ranked <10x20 : builtin.integer i64> !19;
+            memref.add sum_v53 <- updated_v51 + dst_v25;
+            cf.yield sum_v53
         }
  !20;
         llvm.store *out_p_v23 <- result_v28 ;
+        llvm.return 
+    };
+    llvm.func @test_insert_slices_into_empty: llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0), llvm.ptr (0)) variadic = false>
+      [] 
+    {
+      ^entry_block7v1(top_p_v33: llvm.ptr (0), bottom_p_v34: llvm.ptr (0), out_p_v35: llvm.ptr (0)) !21:
+        top_v36 = llvm.load top_p_v33  : memref.ranked <?x2 : builtin.integer i64> !22;
+        bottom_v37 = llvm.load bottom_p_v34  : memref.ranked <?x2 : builtin.integer i64> !23;
+        c0_v38 = index.constant <index.constant 0> : index.index  !24;
+        top_rows_v54 = memref.dim top_v36, c0_v38 : index.index  !25;
+        bottom_rows_v55 = memref.dim bottom_v37, c0_v38 : index.index  !26;
+        rows_v41 = index.add top_rows_v54, bottom_rows_v55 : index.index  !27;
+        empty_v56 = memref.alloc rows_v41 : memref.ranked <?x2 : builtin.integer i64> !28;
+        v57 = memref.subview empty_v56 [0, 0] [top_rows_v54, 2] [1, 1] : memref.ranked <?x2 : builtin.integer i64>;
+        memref.copy v57 <- top_v36;
+        v58 = memref.subview empty_v56 [top_rows_v54, 0] [bottom_rows_v55, 2] [1, 1] : memref.ranked <?x2 : builtin.integer i64, strided<[2, 1], offset: ?>>;
+        memref.copy v58 <- bottom_v37;
+        llvm.store *out_p_v35 <- empty_v56 ;
         llvm.return 
     }
 }
@@ -88,3 +106,11 @@ outlined_attributes:
 !18 = [builtin_given_names = builtin.given_names [updated]]
 !19 = [builtin_given_names = builtin.given_names [sum]]
 !20 = [builtin_given_names = builtin.given_names [result]]
+!21 = [builtin_given_names = builtin.given_names [top_p, bottom_p, out_p]]
+!22 = [builtin_given_names = builtin.given_names [top]]
+!23 = [builtin_given_names = builtin.given_names [bottom]]
+!24 = [builtin_given_names = builtin.given_names [c0]]
+!25 = [builtin_given_names = builtin.given_names [top_rows]]
+!26 = [builtin_given_names = builtin.given_names [bottom_rows]]
+!27 = [builtin_given_names = builtin.given_names [rows]]
+!28 = [builtin_given_names = builtin.given_names [empty]]

@@ -579,8 +579,8 @@ fn test_insert_slice() {
 
     let (jit, after_bufferization) = compile_and_jit(ctx, &mut MallocFreeTMM, input_ir);
 
-    // `tensor.insert_slice` writes in place only when destination buffer isn't seen later.
-    // Only the functions whose destination stays visible allocate a buffer.
+    // `tensor.insert_slice` must write in place only when its destination buffer isn't seen later.
+    // A buffer must be allocated only where no existing buffer can be reused.
     expect_file!["resources/test_insert_slice.expect.plir"].assert_eq(&after_bufferization);
 
     let src_data: Vec<u64> = (100..150_u64).collect();
@@ -695,6 +695,33 @@ fn test_insert_slice() {
         expected_sum,
         "`dst` was clobbered by an in-place write to the loop-carried value"
     );
+
+    // Both inserts must write into the one buffer of `tensor.empty`,
+    // and together must fill it with the stacked rows of the sources.
+    let insert_slices_into_empty = unsafe {
+        lookup_fn::<extern "C" fn(*const u8, *const u8, *mut u8) -> ()>(
+            &jit,
+            "test_insert_slices_into_empty",
+        )
+    };
+    for (top_rows, bottom_rows) in [(1, 3), (2, 1)] {
+        let stacked_data: Vec<u64> = (0..2 * (top_rows + bottom_rows) as u64).collect();
+        let (top_data, bottom_data) = stacked_data.split_at(2 * top_rows);
+        let top = input_tensor(&[top_rows, 2], top_data);
+        let bottom = input_tensor(&[bottom_rows, 2], bottom_data);
+        let mut out_ir_descr =
+            output_tensor::<u64>(&[top_rows + bottom_rows, 2]).build_ir_descriptor();
+        insert_slices_into_empty(
+            top.build_ir_descriptor().as_ptr(),
+            bottom.build_ir_descriptor().as_ptr(),
+            out_ir_descr.as_mut_ptr(),
+        );
+        assert_eq!(
+            unsafe { output_data::<u64>(&out_ir_descr, 2) },
+            stacked_data,
+            "stacking {top_rows} and {bottom_rows} rows into an empty tensor"
+        );
+    }
 }
 
 #[test]
