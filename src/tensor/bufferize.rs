@@ -58,7 +58,10 @@
 
 use crate::tensor::types::RankedTensorType;
 use pliron::{
-    analyses::liveness::{Liveness, LivenessTq},
+    analyses::{
+        liveness::{Liveness, LivenessTq},
+        relative_order::OpOrderAnalysis,
+    },
     builtin::{
         op_interfaces::{BranchOpInterface, OneResultInterface, RegionBranchOpInterface},
         ops::{FuncOp, ReturnOp},
@@ -454,6 +457,7 @@ pub fn bufferize(
     struct InPlaceBufferizationAnalysis {
         liveness: Liveness<LivenessTq>,
         dom_info: DomInfo,
+        op_order: OpOrderAnalysis,
         /// Values sharing a buffer, grouped into buffer classes.
         buffer_classes: UnionFind<Value>,
         /// Aliasing operands decided to need a copy. Everything not in here is
@@ -525,6 +529,7 @@ pub fn bufferize(
                 if state.liveness.is_live_at_point(
                     ctx,
                     &mut state.dom_info,
+                    &mut state.op_order,
                     val,
                     OpInsertionPoint::AtBlockStart(succ_block),
                 ) {
@@ -670,6 +675,7 @@ pub fn bufferize(
                     state.liveness.is_live_at_point(
                         ctx,
                         &mut state.dom_info,
+                        &mut state.op_order,
                         member,
                         OpInsertionPoint::AfterOperation(op),
                     )
@@ -695,6 +701,7 @@ pub fn bufferize(
     let mut analysis = InPlaceBufferizationAnalysis {
         liveness: Liveness::<LivenessTq>::default(),
         dom_info: DomInfo::default(),
+        op_order: OpOrderAnalysis::default(),
         buffer_classes: UnionFind::default(),
         out_of_place_operands: HSet::default(),
         successor_operands_needing_copy: HSet::default(),

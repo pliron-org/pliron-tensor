@@ -41,7 +41,6 @@ use pliron_common_dialects::index::{
 };
 use pliron_llvm::{
     ToLLVMType,
-    op_interfaces::CastOpInterface,
     ops::{
         AllocaOp, ExtractValueOp, GepIndex, GetElementPtrOp, InsertValueOp, LoadOp, StoreOp,
         UndefOp,
