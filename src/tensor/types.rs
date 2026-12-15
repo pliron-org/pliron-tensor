@@ -12,12 +12,12 @@ use pliron::r#type::{Type, TypeHandle, TypedHandle};
 
 use crate::tensor::attr_interfaces::VerifiableTensorEncoding;
 
-use crate::memref::type_interfaces::{Dimension, MultiDimensionalType, ShapedType};
+use crate::memref::type_interfaces::{Dimension, MultiDimensionalType, Shape, ShapedType};
 
 /// Compute the broadcast shape of two ranked values using
 /// [NumPy-style rules](https://numpy.org/doc/stable/user/basics.broadcasting.html#general-broadcasting-rules).
 /// A dynamic dimension is compatible with any dimension, and the resulting dimension is dynamic.
-pub fn broadcast_shapes(lhs: &[Dimension], rhs: &[Dimension]) -> Option<Vec<Dimension>> {
+pub fn broadcast_shapes(lhs: &[Dimension], rhs: &[Dimension]) -> Option<Shape> {
     let rank = lhs.len().max(rhs.len());
     let aligned = |shape: &[Dimension], i: usize| {
         (i + shape.len())
@@ -60,12 +60,12 @@ pub fn can_broadcast_to(source: &[Dimension], result: &[Dimension]) -> bool {
 /// Ranked tensor type.
 #[pliron_type(
     name = "tensor.ranked",
-    format = "`<` vec($shape, Char(`x`)) ` : ` $element_type opt($encoding, delimiters(`, `, ``)) `>`"
+    format = "`<` $shape ` : ` $element_type opt($encoding, delimiters(`, `, ``)) `>`"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RankedTensorType {
     element_type: TypeHandle,
-    shape: Vec<Dimension>,
+    shape: Shape,
     encoding: Option<AttrObj>,
 }
 
@@ -74,7 +74,7 @@ impl RankedTensorType {
     pub fn get(
         ctx: &Context,
         element_type: TypeHandle,
-        shape: Vec<Dimension>,
+        shape: impl Into<Shape>,
     ) -> TypedHandle<Self> {
         Self::get_with_encoding(ctx, element_type, shape, None)
     }
@@ -83,13 +83,13 @@ impl RankedTensorType {
     pub fn get_with_encoding(
         ctx: &Context,
         element_type: TypeHandle,
-        shape: Vec<Dimension>,
+        shape: impl Into<Shape>,
         encoding: Option<AttrObj>,
     ) -> TypedHandle<Self> {
         Self::instantiate(
             Self {
                 element_type,
-                shape,
+                shape: shape.into(),
                 encoding,
             },
             ctx,
@@ -123,7 +123,7 @@ impl MultiDimensionalType for RankedTensorType {
 
 #[type_interface_impl]
 impl ShapedType for RankedTensorType {
-    fn shape(&self) -> &Vec<Dimension> {
+    fn shape(&self) -> &Shape {
         &self.shape
     }
 }
@@ -159,16 +159,16 @@ mod tests {
                 &[Static(1), Static(2), Static(3), Static(4)],
                 &[Static(1), Static(1), Static(1), Static(4)]
             ),
-            Some(vec![Static(1), Static(2), Static(3), Static(4)])
+            Some(vec![Static(1), Static(2), Static(3), Static(4)].into())
         );
         assert_eq!(
             broadcast_shapes(&[Static(3), Static(1)], &[Static(2), Static(1), Static(4)]),
-            Some(vec![Static(2), Static(3), Static(4)])
+            Some(vec![Static(2), Static(3), Static(4)].into())
         );
         assert_eq!(broadcast_shapes(&[Static(2)], &[Static(3)]), None);
         assert_eq!(
             broadcast_shapes(&[Dynamic, Static(4)], &[Static(2), Static(4)]),
-            Some(vec![Dynamic, Static(4)])
+            Some(vec![Dynamic, Static(4)].into())
         );
     }
 

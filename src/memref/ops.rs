@@ -64,7 +64,7 @@ use crate::memref::{
         ElementWiseBinaryMemrefOpInterface, ElementWiseUnaryMemrefOpInterface, GenerateOpInterface,
         ReductionOpInterface, ReshapeOpInterface, TransposeOpInterface,
     },
-    type_interfaces::{MultiDimensionalType, ShapedType, expect_shaped_type},
+    type_interfaces::{Dimension, MultiDimensionalType, Shape, ShapedType, expect_shaped_type},
     types::RankedMemrefType,
 };
 
@@ -864,18 +864,22 @@ pub enum MatMulOpVerifyErr {
     #[error("MatMulOp operands must all have the same element type")]
     ElementTypeMismatch,
     #[error("MatMulOp lhs inner dim K ({lhs_k}) must match rhs outer dim K ({rhs_k})")]
-    InnerDimMismatch { lhs_k: usize, rhs_k: usize },
+    InnerDimMismatch { lhs_k: Dimension, rhs_k: Dimension },
     #[error("MatMulOp result dim {dim} (={result_d}) must match expected {expected}")]
     ResultDimMismatch {
         dim: usize,
-        result_d: usize,
-        expected: usize,
+        result_d: Dimension,
+        expected: Dimension,
+    },
+    #[error("MatMulOp result shape <{result_shape}> must match accumulator shape <{accum_shape}>")]
+    ResultShapeMismatch {
+        accum_shape: Shape,
+        result_shape: Shape,
     },
 }
 
 impl Verify for MatMulOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        use crate::memref::type_interfaces::Dimension;
         let loc = self.loc(ctx);
         let lhs = self.get_lhs_memref(ctx);
         let rhs = self.get_rhs_memref(ctx);
@@ -922,70 +926,40 @@ impl Verify for MatMulOp {
         let result_shape = result_ty.shape();
 
         // K: lhs[1] must match rhs[0]
-        if let (Dimension::Static(lhs_k), Dimension::Static(rhs_k)) = (&lhs_shape[1], &rhs_shape[0])
-            && lhs_k != rhs_k
-        {
+        let (lhs_k, rhs_k) = (&lhs_shape[1], &rhs_shape[0]);
+        if !lhs_k.is_compatible(rhs_k) {
             return verify_err!(
                 loc,
                 MatMulOpVerifyErr::InnerDimMismatch {
-                    lhs_k: *lhs_k,
-                    rhs_k: *rhs_k
+                    lhs_k: lhs_k.clone(),
+                    rhs_k: rhs_k.clone()
                 }
             );
         }
-        // M: lhs[0] must match accum[0]
-        if let (Dimension::Static(lhs_m), Dimension::Static(accum_m)) =
-            (&lhs_shape[0], &accum_shape[0])
-            && lhs_m != accum_m
-        {
-            return verify_err!(
-                loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 0,
-                    result_d: *accum_m,
-                    expected: *lhs_m
+        // M: lhs[0] must match accum[0] and result[0].
+        // N: rhs[1] must match accum[1] and result[1].
+        for (dim, expected) in [(0, &lhs_shape[0]), (1, &rhs_shape[1])] {
+            for got in [&accum_shape[dim], &result_shape[dim]] {
+                if !expected.is_compatible(got) {
+                    return verify_err!(
+                        loc,
+                        MatMulOpVerifyErr::ResultDimMismatch {
+                            dim,
+                            result_d: got.clone(),
+                            expected: expected.clone()
+                        }
+                    );
                 }
-            );
-        }
-        // N: rhs[1] must match accum[1]
-        if let (Dimension::Static(rhs_n), Dimension::Static(accum_n)) =
-            (&rhs_shape[1], &accum_shape[1])
-            && rhs_n != accum_n
-        {
-            return verify_err!(
-                loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 1,
-                    result_d: *accum_n,
-                    expected: *rhs_n
-                }
-            );
+            }
         }
 
-        // result must match accum shape: M and N dims must match
-        if let (Dimension::Static(accum_m), Dimension::Static(result_m)) =
-            (&accum_shape[0], &result_shape[0])
-            && accum_m != result_m
-        {
+        // Result shape must match accum shape.
+        if !accum_shape.is_compatible(result_shape) {
             return verify_err!(
                 loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 0,
-                    result_d: *result_m,
-                    expected: *accum_m
-                }
-            );
-        }
-        if let (Dimension::Static(accum_n), Dimension::Static(result_n)) =
-            (&accum_shape[1], &result_shape[1])
-            && accum_n != result_n
-        {
-            return verify_err!(
-                loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 1,
-                    result_d: *result_n,
-                    expected: *accum_n
+                MatMulOpVerifyErr::ResultShapeMismatch {
+                    accum_shape: accum_shape.clone(),
+                    result_shape: result_shape.clone()
                 }
             );
         }
@@ -1037,11 +1011,11 @@ pub enum SliceParam {
 }
 
 impl SliceParam {
-    /// Convert to a [Dimension](crate::memref::type_interfaces::Dimension).
-    pub fn dimension(&self) -> crate::memref::type_interfaces::Dimension {
+    /// Convert to a [Dimension].
+    pub fn dimension(&self) -> Dimension {
         match self {
-            Self::Static(v) => crate::memref::type_interfaces::Dimension::Static(*v),
-            Self::Dynamic(_) => crate::memref::type_interfaces::Dimension::Dynamic,
+            Self::Static(v) => Dimension::Static(*v),
+            Self::Dynamic(_) => Dimension::Dynamic,
         }
     }
 }
@@ -1099,8 +1073,13 @@ pub enum CopyOpVerifyErr {
     ElementTypeMismatch,
     #[error("CopyOp operands must have the same rank")]
     RankMismatch,
-    #[error("CopyOp operands must have compatible shapes")]
-    IncompatibleShapes,
+    #[error(
+        "CopyOp source shape <{source_shape}> is incompatible with destination shape <{destination_shape}>"
+    )]
+    IncompatibleShapes {
+        source_shape: Shape,
+        destination_shape: Shape,
+    },
 }
 
 impl Verify for CopyOp {
@@ -1120,15 +1099,15 @@ impl Verify for CopyOp {
             return verify_err!(loc.clone(), CopyOpVerifyErr::RankMismatch);
         }
 
-        for (dst_dim, src_dim) in destination_ty.shape().iter().zip(source_ty.shape().iter()) {
-            if let (
-                crate::memref::type_interfaces::Dimension::Static(dst),
-                crate::memref::type_interfaces::Dimension::Static(src),
-            ) = (dst_dim, src_dim)
-                && dst != src
-            {
-                return verify_err!(loc, CopyOpVerifyErr::IncompatibleShapes);
-            }
+        let (source_shape, destination_shape) = (source_ty.shape(), destination_ty.shape());
+        if !source_shape.is_compatible(destination_shape) {
+            return verify_err!(
+                loc,
+                CopyOpVerifyErr::IncompatibleShapes {
+                    source_shape: source_shape.clone(),
+                    destination_shape: destination_shape.clone()
+                }
+            );
         }
 
         Ok(())
@@ -1410,12 +1389,8 @@ impl Verify for SubviewOp {
             params
                 .iter()
                 .map(|p| match p {
-                    SliceParamAttr::Static(v) => {
-                        crate::memref::type_interfaces::Dimension::Static(*v)
-                    }
-                    SliceParamAttr::OperandIdx(_) => {
-                        crate::memref::type_interfaces::Dimension::Dynamic
-                    }
+                    SliceParamAttr::Static(v) => Dimension::Static(*v),
+                    SliceParamAttr::OperandIdx(_) => Dimension::Dynamic,
                 })
                 .collect::<Vec<_>>()
         };
@@ -1429,7 +1404,7 @@ impl Verify for SubviewOp {
             &dropped_dims,
         );
         if result_ty.element_type() != source_ty.element_type()
-            || result_ty.shape() != &drop_dims(&sizes, &dropped_dims)
+            || result_ty.shape()[..] != drop_dims(&sizes, &dropped_dims)
             || result_ty.layout() != &layout
         {
             return verify_err!(loc, SubviewOpVerifyErr::ResultTypeMismatch);
@@ -2047,8 +2022,11 @@ pub struct MemrefCastOp;
 pub enum MemrefCastOpVerifyErr {
     #[error("Cast element types must match")]
     ElementTypeMismatch,
-    #[error("Cast shapes must match")]
-    ShapeMismatch,
+    #[error("Cast source shape <{source_shape}> must match result shape <{result_shape}>")]
+    ShapeMismatch {
+        source_shape: Shape,
+        result_shape: Shape,
+    },
     #[error("A cast cannot add static layout information")]
     IncompatibleLayout,
 }
@@ -2080,7 +2058,13 @@ impl Verify for MemrefCastOp {
             return verify_err!(self.loc(ctx), MemrefCastOpVerifyErr::ElementTypeMismatch);
         }
         if source.shape() != result.shape() {
-            return verify_err!(self.loc(ctx), MemrefCastOpVerifyErr::ShapeMismatch);
+            return verify_err!(
+                self.loc(ctx),
+                MemrefCastOpVerifyErr::ShapeMismatch {
+                    source_shape: source.shape().clone(),
+                    result_shape: result.shape().clone()
+                }
+            );
         }
         if !is_cast_compatible(source.layout(), result.layout(), source.shape()) {
             return verify_err!(self.loc(ctx), MemrefCastOpVerifyErr::IncompatibleLayout);

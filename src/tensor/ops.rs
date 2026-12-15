@@ -55,7 +55,7 @@ use crate::memref::{
         GenerateOpInterface, ReductionOpInterface, ReshapeOpInterface, TransposeOpInterface,
     },
     ops::{SliceParam, YieldOp},
-    type_interfaces::{Dimension, MultiDimensionalType, ShapedType, expect_shaped_type},
+    type_interfaces::{Dimension, MultiDimensionalType, Shape, ShapedType, expect_shaped_type},
 };
 
 use super::{
@@ -195,8 +195,13 @@ impl DynamicDimensionOperandsOp for BroadcastOp {
 pub enum BroadcastOpVerifyErr {
     #[error("tensor.broadcast source and result element types differ")]
     ElementTypeMismatch,
-    #[error("source shape cannot be broadcast to the result shape")]
-    IncompatibleShape,
+    #[error(
+        "source shape <{source_shape}> cannot be broadcast to the result shape <{result_shape}>"
+    )]
+    IncompatibleShape {
+        source_shape: Shape,
+        result_shape: Shape,
+    },
 }
 
 impl BroadcastOp {
@@ -228,7 +233,13 @@ impl Verify for BroadcastOp {
             return verify_err!(loc, BroadcastOpVerifyErr::ElementTypeMismatch);
         }
         if !can_broadcast_to(source_ty.shape(), result_ty.shape()) {
-            return verify_err!(loc, BroadcastOpVerifyErr::IncompatibleShape);
+            return verify_err!(
+                loc,
+                BroadcastOpVerifyErr::IncompatibleShape {
+                    source_shape: source_ty.shape().clone(),
+                    result_shape: result_ty.shape().clone()
+                }
+            );
         }
         Ok(())
     }
@@ -1055,12 +1066,17 @@ pub enum MatMulOpVerifyErr {
     #[error("MatMulOp result must be a 2D ranked tensor")]
     ResultNot2DTensor,
     #[error("MatMulOp lhs inner dimension K ({lhs_k}) must match rhs outer dimension K ({rhs_k})")]
-    InnerDimMismatch { lhs_k: usize, rhs_k: usize },
+    InnerDimMismatch { lhs_k: Dimension, rhs_k: Dimension },
     #[error("MatMulOp result dimension {dim} (={result_d}) does not match expected {expected}")]
     ResultDimMismatch {
         dim: usize,
-        result_d: usize,
-        expected: usize,
+        result_d: Dimension,
+        expected: Dimension,
+    },
+    #[error("MatMulOp result shape <{result_shape}> must match accumulator shape <{accum_shape}>")]
+    ResultShapeMismatch {
+        accum_shape: Shape,
+        result_shape: Shape,
     },
     #[error("MatMulOp operands and result must have the same element type")]
     ElementTypeMismatch,
@@ -1068,7 +1084,6 @@ pub enum MatMulOpVerifyErr {
 
 impl Verify for MatMulOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        use crate::memref::type_interfaces::Dimension;
         let loc = self.loc(ctx);
         let op_ref = self.get_operation().deref(ctx);
         let lhs = op_ref.get_operand(0);
@@ -1125,100 +1140,40 @@ impl Verify for MatMulOp {
         let result_shape = result_ty.shape();
 
         // K: lhs[1] must match rhs[0]
-        if let (Dimension::Static(lhs_k), Dimension::Static(rhs_k)) = (&lhs_shape[1], &rhs_shape[0])
-            && lhs_k != rhs_k
-        {
+        let (lhs_k, rhs_k) = (&lhs_shape[1], &rhs_shape[0]);
+        if !lhs_k.is_compatible(rhs_k) {
             return verify_err!(
                 loc,
                 MatMulOpVerifyErr::InnerDimMismatch {
-                    lhs_k: *lhs_k,
-                    rhs_k: *rhs_k
+                    lhs_k: lhs_k.clone(),
+                    rhs_k: rhs_k.clone()
                 }
             );
         }
-        // M: lhs[0] must match accum[0]
-        if let (Dimension::Static(lhs_m), Dimension::Static(accum_m)) =
-            (&lhs_shape[0], &accum_shape[0])
-            && lhs_m != accum_m
-        {
-            return verify_err!(
-                loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 0,
-                    result_d: *accum_m,
-                    expected: *lhs_m
+        // M: lhs[0] must match accum[0] and result[0].
+        // N: rhs[1] must match accum[1] and result[1].
+        for (dim, expected) in [(0, &lhs_shape[0]), (1, &rhs_shape[1])] {
+            for got in [&accum_shape[dim], &result_shape[dim]] {
+                if !expected.is_compatible(got) {
+                    return verify_err!(
+                        loc,
+                        MatMulOpVerifyErr::ResultDimMismatch {
+                            dim,
+                            result_d: got.clone(),
+                            expected: expected.clone()
+                        }
+                    );
                 }
-            );
-        }
-        // N: rhs[1] must match accum[1]
-        if let (Dimension::Static(rhs_n), Dimension::Static(accum_n)) =
-            (&rhs_shape[1], &accum_shape[1])
-            && rhs_n != accum_n
-        {
-            return verify_err!(
-                loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 1,
-                    result_d: *accum_n,
-                    expected: *rhs_n
-                }
-            );
+            }
         }
 
         // Result shape must match accum shape.
-        if let (Dimension::Static(accum_m), Dimension::Static(result_m)) =
-            (&accum_shape[0], &result_shape[0])
-            && accum_m != result_m
-        {
+        if !accum_shape.is_compatible(result_shape) {
             return verify_err!(
                 loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 0,
-                    result_d: *result_m,
-                    expected: *accum_m
-                }
-            );
-        }
-        if let (Dimension::Static(accum_n), Dimension::Static(result_n)) =
-            (&accum_shape[1], &result_shape[1])
-            && accum_n != result_n
-        {
-            return verify_err!(
-                loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 1,
-                    result_d: *result_n,
-                    expected: *accum_n
-                }
-            );
-        }
-
-        // Kept for diagnostics consistency when result shape carries stricter static info.
-        // M: lhs[0] must match result[0]
-        if let (Dimension::Static(lhs_m), Dimension::Static(result_m)) =
-            (&lhs_shape[0], &result_shape[0])
-            && lhs_m != result_m
-        {
-            return verify_err!(
-                loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 0,
-                    result_d: *result_m,
-                    expected: *lhs_m
-                }
-            );
-        }
-        // N: rhs[1] must match result[1]
-        if let (Dimension::Static(rhs_n), Dimension::Static(result_n)) =
-            (&rhs_shape[1], &result_shape[1])
-            && rhs_n != result_n
-        {
-            return verify_err!(
-                loc,
-                MatMulOpVerifyErr::ResultDimMismatch {
-                    dim: 1,
-                    result_d: *result_n,
-                    expected: *rhs_n
+                MatMulOpVerifyErr::ResultShapeMismatch {
+                    accum_shape: accum_shape.clone(),
+                    result_shape: result_shape.clone()
                 }
             );
         }
@@ -1281,23 +1236,28 @@ pub enum BatchMatMulOpVerifyErr {
     #[error("BatchMatMulOp batch dim {dim} mismatch: lhs={lhs_d}, rhs={rhs_d}")]
     BatchDimMismatch {
         dim: usize,
-        lhs_d: usize,
-        rhs_d: usize,
+        lhs_d: Dimension,
+        rhs_d: Dimension,
     },
     #[error("BatchMatMulOp lhs K dim ({lhs_k}) must match rhs K dim ({rhs_k})")]
-    InnerDimMismatch { lhs_k: usize, rhs_k: usize },
+    InnerDimMismatch { lhs_k: Dimension, rhs_k: Dimension },
     #[error("BatchMatMulOp result dim {dim} (={result_d}) does not match expected {expected}")]
     ResultDimMismatch {
         dim: usize,
-        result_d: usize,
-        expected: usize,
+        result_d: Dimension,
+        expected: Dimension,
+    },
+    #[error(
+        "BatchMatMulOp result shape <{result_shape}> must match accumulator shape <{accum_shape}>"
+    )]
+    ResultShapeMismatch {
+        accum_shape: Shape,
+        result_shape: Shape,
     },
 }
 
 impl Verify for BatchMatMulOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        use crate::memref::type_interfaces::Dimension;
-
         let loc = self.loc(ctx);
         let op_ref = self.get_operation().deref(ctx);
         let lhs = op_ref.get_operand(0);
@@ -1355,120 +1315,63 @@ impl Verify for BatchMatMulOp {
         let rank = lhs_ty.rank();
 
         for i in 0..(rank - 2) {
-            if let (Dimension::Static(lhs_d), Dimension::Static(rhs_d)) =
-                (&lhs_shape[i], &rhs_shape[i])
-                && lhs_d != rhs_d
-            {
+            let (lhs_d, rhs_d) = (&lhs_shape[i], &rhs_shape[i]);
+            if !lhs_d.is_compatible(rhs_d) {
                 return verify_err!(
                     loc,
                     BatchMatMulOpVerifyErr::BatchDimMismatch {
                         dim: i,
-                        lhs_d: *lhs_d,
-                        rhs_d: *rhs_d
-                    }
-                );
-            }
-            if let (Dimension::Static(lhs_d), Dimension::Static(accum_d)) =
-                (&lhs_shape[i], &accum_shape[i])
-                && lhs_d != accum_d
-            {
-                return verify_err!(
-                    loc,
-                    BatchMatMulOpVerifyErr::ResultDimMismatch {
-                        dim: i,
-                        result_d: *accum_d,
-                        expected: *lhs_d
-                    }
-                );
-            }
-            if let (Dimension::Static(lhs_d), Dimension::Static(res_d)) =
-                (&lhs_shape[i], &result_shape[i])
-                && lhs_d != res_d
-            {
-                return verify_err!(
-                    loc,
-                    BatchMatMulOpVerifyErr::ResultDimMismatch {
-                        dim: i,
-                        result_d: *res_d,
-                        expected: *lhs_d
+                        lhs_d: lhs_d.clone(),
+                        rhs_d: rhs_d.clone()
                     }
                 );
             }
         }
 
         // K: lhs[-1] must match rhs[-2]
-        if let (Dimension::Static(lhs_k), Dimension::Static(rhs_k)) =
-            (&lhs_shape[rank - 1], &rhs_shape[rank - 2])
-            && lhs_k != rhs_k
-        {
+        let (lhs_k, rhs_k) = (&lhs_shape[rank - 1], &rhs_shape[rank - 2]);
+        if !lhs_k.is_compatible(rhs_k) {
             return verify_err!(
                 loc,
                 BatchMatMulOpVerifyErr::InnerDimMismatch {
-                    lhs_k: *lhs_k,
-                    rhs_k: *rhs_k
+                    lhs_k: lhs_k.clone(),
+                    rhs_k: rhs_k.clone()
                 }
             );
         }
 
-        // M: lhs[-2] must match accum[-2]
-        if let (Dimension::Static(lhs_m), Dimension::Static(accum_m)) =
-            (&lhs_shape[rank - 2], &accum_shape[rank - 2])
-            && lhs_m != accum_m
-        {
-            return verify_err!(
-                loc,
-                BatchMatMulOpVerifyErr::ResultDimMismatch {
-                    dim: rank - 2,
-                    result_d: *accum_m,
-                    expected: *lhs_m
+        // Each dimension of lhs and rhs, other than K, must match accum and result.
+        let lhs_dims = (0..rank)
+            .filter(|&dim| dim != rank - 1)
+            .map(|dim| (dim, &lhs_shape[dim]));
+        let rhs_dims = (0..rank)
+            .filter(|&dim| dim != rank - 2)
+            .map(|dim| (dim, &rhs_shape[dim]));
+        for (dim, expected) in lhs_dims.chain(rhs_dims) {
+            for got in [&accum_shape[dim], &result_shape[dim]] {
+                if !expected.is_compatible(got) {
+                    return verify_err!(
+                        loc,
+                        BatchMatMulOpVerifyErr::ResultDimMismatch {
+                            dim,
+                            result_d: got.clone(),
+                            expected: expected.clone()
+                        }
+                    );
                 }
-            );
-        }
-
-        // N: rhs[-1] must match accum[-1]
-        if let (Dimension::Static(rhs_n), Dimension::Static(accum_n)) =
-            (&rhs_shape[rank - 1], &accum_shape[rank - 1])
-            && rhs_n != accum_n
-        {
-            return verify_err!(
-                loc,
-                BatchMatMulOpVerifyErr::ResultDimMismatch {
-                    dim: rank - 1,
-                    result_d: *accum_n,
-                    expected: *rhs_n
-                }
-            );
+            }
         }
 
         // Result shape must match accum shape.
-        if let (Dimension::Static(accum_m), Dimension::Static(result_m)) =
-            (&accum_shape[rank - 2], &result_shape[rank - 2])
-            && accum_m != result_m
-        {
+        if !accum_shape.is_compatible(result_shape) {
             return verify_err!(
                 loc,
-                BatchMatMulOpVerifyErr::ResultDimMismatch {
-                    dim: rank - 2,
-                    result_d: *result_m,
-                    expected: *accum_m
+                BatchMatMulOpVerifyErr::ResultShapeMismatch {
+                    accum_shape: accum_shape.clone(),
+                    result_shape: result_shape.clone()
                 }
             );
         }
-
-        if let (Dimension::Static(accum_n), Dimension::Static(result_n)) =
-            (&accum_shape[rank - 1], &result_shape[rank - 1])
-            && accum_n != result_n
-        {
-            return verify_err!(
-                loc,
-                BatchMatMulOpVerifyErr::ResultDimMismatch {
-                    dim: rank - 1,
-                    result_d: *result_n,
-                    expected: *accum_n
-                }
-            );
-        }
-
         Ok(())
     }
 }
@@ -1696,17 +1599,15 @@ impl Verify for ConvOp {
         }
 
         // The output channels.
-        if let (Dimension::Static(got), Dimension::Static(expected)) =
-            (&accum_ty.shape()[1], &filter[0])
-            && got != expected
-        {
+        let (got, expected) = (&accum_ty.shape()[1], &filter[0]);
+        if !got.is_compatible(expected) {
             return verify_err!(
                 self.loc(ctx),
                 WindowOpVerifyErr::DimMismatch {
                     op: op_name.clone(),
                     what: "accum dimension 1".to_string(),
-                    got: *got,
-                    expected: *expected,
+                    got: got.clone(),
+                    expected: expected.clone(),
                 }
             );
         }
@@ -1725,17 +1626,15 @@ impl Verify for ConvOp {
         // The input channels.
         if let Dimension::Static(group_channels) = filter[1] {
             let expected = Dimension::Static(group_channels * params.group);
-            if let (Dimension::Static(got), Dimension::Static(expected)) =
-                (&input_ty.shape()[1], &expected)
-                && got != expected
-            {
+            let got = &input_ty.shape()[1];
+            if !got.is_compatible(&expected) {
                 return verify_err!(
                     self.loc(ctx),
                     WindowOpVerifyErr::DimMismatch {
                         op: op_name,
                         what: "input dimension 1".to_string(),
-                        got: *got,
-                        expected: *expected,
+                        got: got.clone(),
+                        expected,
                     }
                 );
             }
@@ -1874,17 +1773,15 @@ impl Verify for PoolOp {
         // The channels.
         let input_ty = expect_shaped_type(ctx, self.input_opd(ctx).get_def(ctx));
         let accum_ty = expect_shaped_type(ctx, self.accum_opd(ctx).get_def(ctx));
-        if let (Dimension::Static(got), Dimension::Static(expected)) =
-            (&accum_ty.shape()[1], &input_ty.shape()[1])
-            && got != expected
-        {
+        let (got, expected) = (&accum_ty.shape()[1], &input_ty.shape()[1]);
+        if !got.is_compatible(expected) {
             return verify_err!(
                 self.loc(ctx),
                 WindowOpVerifyErr::DimMismatch {
                     op: self.get_opid().to_string(),
                     what: "accum dimension 1".to_string(),
-                    got: *got,
-                    expected: *expected,
+                    got: got.clone(),
+                    expected: expected.clone(),
                 }
             );
         }
@@ -2145,11 +2042,11 @@ impl ExtractSliceOp {
     ) -> Self {
         let source_element_type = expect_shaped_type(ctx, source).element_type();
 
-        let result_shape = sizes
+        let result_shape: Shape = sizes
             .iter()
             .map(|s| match s {
-                SliceParam::Static(v) => crate::memref::type_interfaces::Dimension::Static(*v),
-                SliceParam::Dynamic(_) => crate::memref::type_interfaces::Dimension::Dynamic,
+                SliceParam::Static(v) => Dimension::Static(*v),
+                SliceParam::Dynamic(_) => Dimension::Dynamic,
             })
             .collect();
         let result_type = RankedTensorType::get(ctx, source_element_type, result_shape);
@@ -2511,10 +2408,8 @@ impl Verify for InsertSliceOp {
             .zip(source_ty.shape().iter())
             .enumerate()
         {
-            if let (
-                SliceParamAttr::Static(size),
-                crate::memref::type_interfaces::Dimension::Static(source_dim),
-            ) = (size, source_dim)
+            if let (SliceParamAttr::Static(size), Dimension::Static(source_dim)) =
+                (size, source_dim)
                 && size != source_dim
             {
                 return verify_err!(

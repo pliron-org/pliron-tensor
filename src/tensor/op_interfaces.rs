@@ -133,8 +133,8 @@ pub enum WindowOpVerifyErr {
     DimMismatch {
         op: String,
         what: String,
-        got: usize,
-        expected: usize,
+        got: Dimension,
+        expected: Dimension,
     },
     #[error("{op}: {channels} output channels cannot be split into {group} groups")]
     ChannelsNotDivisible {
@@ -350,33 +350,29 @@ pub trait WindowOpInterface<const NUM_OPDS: usize>:
             &params.dilations,
         )
         .expect("The lengths and sizes are checked");
-        for (dim, dims) in accum_ty.shape()[2..].iter().zip(&expected).enumerate() {
-            if let (Dimension::Static(got), Dimension::Static(expected)) = dims
-                && got != expected
-            {
+        for (dim, (got, expected)) in accum_ty.shape()[2..].iter().zip(&expected).enumerate() {
+            if !got.is_compatible(expected) {
                 return verify_err!(
                     loc,
                     WindowOpVerifyErr::DimMismatch {
                         op: op_name,
                         what: format!("accum dimension {}", dim + 2),
-                        got: *got,
-                        expected: *expected,
+                        got: got.clone(),
+                        expected: expected.clone(),
                     }
                 );
             }
         }
         // The batch dimension.
-        if let (Dimension::Static(got), Dimension::Static(expected)) =
-            (&accum_ty.shape()[0], &input_ty.shape()[0])
-            && got != expected
-        {
+        let (got, expected) = (&accum_ty.shape()[0], &input_ty.shape()[0]);
+        if !got.is_compatible(expected) {
             return verify_err!(
                 loc,
                 WindowOpVerifyErr::DimMismatch {
                     op: op_name,
                     what: "accum dimension 0".to_string(),
-                    got: *got,
-                    expected: *expected,
+                    got: got.clone(),
+                    expected: expected.clone(),
                 }
             );
         }

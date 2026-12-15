@@ -13,17 +13,17 @@ use pliron::{
 };
 
 use crate::memref::layout::{MemrefLayout, StridedLayout, canonicalize};
-use crate::memref::type_interfaces::{Dimension, MultiDimensionalType, ShapedType};
+use crate::memref::type_interfaces::{MultiDimensionalType, Shape, ShapedType};
 
 /// Ranked memref type.
 #[pliron_type(
     name = "memref.ranked",
-    format = "`<` vec($shape, Char(`x`)) ` : ` $element_type opt($layout, delimiters(`, strided<`, `>`)) `>`"
+    format = "`<` $shape ` : ` $element_type opt($layout, delimiters(`, strided<`, `>`)) `>`"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RankedMemrefType {
     element_type: TypeHandle,
-    shape: Vec<Dimension>,
+    shape: Shape,
     layout: Option<StridedLayout>,
 }
 
@@ -32,9 +32,10 @@ impl RankedMemrefType {
     pub fn get(
         ctx: &Context,
         element_type: TypeHandle,
-        shape: Vec<Dimension>,
+        shape: impl Into<Shape>,
         layout: MemrefLayout,
     ) -> TypedHandle<Self> {
+        let shape = shape.into();
         let layout = canonicalize(layout, &shape);
         Self::instantiate(
             Self {
@@ -70,10 +71,10 @@ pub enum RankedMemrefTypeVerifyErr {
 impl Verify for RankedMemrefType {
     fn verify(&self, _ctx: &Context) -> Result<()> {
         if let Some(StridedLayout { strides, .. }) = &self.layout
-            && strides.len() != self.shape.len()
+            && strides.len() != self.shape.rank()
         {
             return verify_err_noloc!(RankedMemrefTypeVerifyErr::StrideCountMismatch {
-                expected: self.shape.len(),
+                expected: self.shape.rank(),
                 got: strides.len()
             });
         }
@@ -96,7 +97,7 @@ impl MultiDimensionalType for RankedMemrefType {
 
 #[type_interface_impl]
 impl ShapedType for RankedMemrefType {
-    fn shape(&self) -> &Vec<Dimension> {
+    fn shape(&self) -> &Shape {
         &self.shape
     }
 }

@@ -716,7 +716,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        memref::{type_interfaces::Dimension, types::RankedMemrefType},
+        memref::{
+            type_interfaces::{Dimension, Shape},
+            types::RankedMemrefType,
+        },
         tensor::types::RankedTensorType,
     };
 
@@ -725,7 +728,7 @@ mod tests {
         RankedTensorType::get(
             ctx,
             element_type,
-            shape.into_iter().map(Dimension::Static).collect(),
+            shape.into_iter().map(Dimension::Static).collect::<Shape>(),
         )
         .into()
     }

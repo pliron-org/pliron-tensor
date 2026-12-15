@@ -26,7 +26,7 @@ use crate::memref::{
     attributes::{PermutationAttr, ReductionDimsAttr, ReductionKindAttr, ShapedTypeHandle},
     layout::{is_valid_permutation, permute},
     ops::YieldOp,
-    type_interfaces::{Dimension, MultiDimensionalType, ShapedType, expect_shaped_type},
+    type_interfaces::{Dimension, MultiDimensionalType, Shape, ShapedType, expect_shaped_type},
     types::RankedMemrefType,
 };
 
@@ -88,10 +88,8 @@ pub trait GenerateOpInterface: SingleBlockRegionInterface + YieldingRegions<Yiel
 
 #[derive(thiserror::Error, Debug)]
 pub enum CompatibleShapesOpErr {
-    #[error(
-        "Expected all operands and results to have the same shape (for non-dynamic dimensions) and rank"
-    )]
-    IncompatibleShapes,
+    #[error("Shape <{shape}> is incompatible with <{merged}>, merged from the preceding values")]
+    IncompatibleShapes { merged: Shape, shape: Shape },
     #[error("Expected all operands and results to have the same element type")]
     ElementTypeMismatch,
 }
@@ -106,7 +104,7 @@ pub trait CompatibleShapesOp<T: ShapedType>: AllResultsOfType<T> + AllOperandsOf
     {
         let op_ref = op.get_operation().deref(ctx);
         let mut element_type = None;
-        let mut shapes = Vec::new();
+        let mut merged_shape: Option<Shape> = None;
         for value in op_ref.results().chain(op_ref.operands()) {
             let ty = value.get_type(ctx);
             let ty = ty.deref(ctx);
@@ -117,67 +115,37 @@ pub trait CompatibleShapesOp<T: ShapedType>: AllResultsOfType<T> + AllOperandsOf
                 return verify_err!(op.loc(ctx), CompatibleShapesOpErr::ElementTypeMismatch);
             }
             element_type = Some(shaped.element_type());
-            shapes.push(shaped.shape().clone());
+            let shape = shaped.shape();
+            merged_shape = match merged_shape {
+                None => Some(shape.clone()),
+                Some(merged) => match merged.merge(shape) {
+                    None => {
+                        return verify_err!(
+                            op.loc(ctx),
+                            CompatibleShapesOpErr::IncompatibleShapes {
+                                merged,
+                                shape: shape.clone(),
+                            }
+                        );
+                    }
+                    merged => merged,
+                },
+            };
         }
 
-        let mut cur_shape: Option<Vec<Dimension>> = None;
-        for shape in shapes {
-            if let Some(ref mut cur_shape) = cur_shape {
-                if cur_shape.len() != shape.len() {
-                    return verify_err!(op.loc(ctx), CompatibleShapesOpErr::IncompatibleShapes);
-                }
-                for (cur_dim, next_dim) in cur_shape.iter_mut().zip(shape.iter()) {
-                    match (&cur_dim.clone(), next_dim) {
-                        (Dimension::Static(d1), Dimension::Static(d2)) if d1 != d2 => {
-                            return verify_err!(
-                                op.loc(ctx),
-                                CompatibleShapesOpErr::IncompatibleShapes
-                            );
-                        }
-                        (Dimension::Dynamic, Dimension::Static(d)) => {
-                            *cur_dim = Dimension::Static(*d);
-                        }
-                        _ => {}
-                    }
-                }
-            } else {
-                cur_shape = Some(shape);
-            }
-        }
         Ok(())
     }
 
     /// Get the compatible shape of all operands and results, where dynamic dimensions
     /// are replaced with static dimensions if possible.
-    fn compatible_shape(&self, ctx: &Context) -> Vec<Dimension> {
+    fn compatible_shape(&self, ctx: &Context) -> Shape {
         let op_ref = self.get_operation().deref(ctx);
-        let shapes = op_ref
+        op_ref
             .results()
             .chain(op_ref.operands())
-            .map(|v| expect_shaped_type(ctx, v).shape().clone());
-        // Compute the compatible shape by merging all shapes.
-        let mut compatible_shape: Option<Vec<Dimension>> = None;
-        for shape in shapes {
-            if let Some(ref mut comp_shape) = compatible_shape {
-                if comp_shape.len() != shape.len() {
-                    panic!("Incompatible shapes");
-                }
-                for (comp_dim, dim) in comp_shape.iter_mut().zip(shape.iter()) {
-                    match (&comp_dim.clone(), dim) {
-                        (Dimension::Static(d1), Dimension::Static(d2)) if d1 != d2 => {
-                            panic!("Incompatible shapes");
-                        }
-                        (Dimension::Dynamic, Dimension::Static(d)) => {
-                            *comp_dim = Dimension::Static(*d)
-                        }
-                        _ => {}
-                    }
-                }
-            } else {
-                compatible_shape = Some(shape);
-            }
-        }
-        compatible_shape.expect("Op has 0 results and 0 operands to determine compatible shape")
+            .map(|v| expect_shaped_type(ctx, v).shape().clone())
+            .reduce(|merged, shape| merged.merge(&shape).expect("Incompatible shapes"))
+            .expect("Op has 0 results and 0 operands to determine compatible shape")
     }
 }
 
@@ -483,7 +451,7 @@ pub trait TransposeOpInterface<T: ShapedType>:
             .expect("ResultNOfType<0, T> ensures the result is of type T");
 
         if result_ty.element_type() != src_ty.element_type()
-            || *result_ty.shape() != permute(src_ty.shape(), permutation)
+            || result_ty.shape()[..] != permute(src_ty.shape(), permutation)
         {
             return verify_err!(loc, TransposeOpInterfaceVerifyErr::ResultTypeMismatch);
         }
@@ -588,16 +556,17 @@ pub enum ReductionOpInterfaceVerifyErr {
     #[error("Reduction: The input and the accumulator must have the same element type")]
     ElementTypeMismatch,
     #[error(
-        "Reduction: The accumulator shape must be the input shape with each reduced dimension set to 1"
+        "Reduction: The accumulator shape must be the input shape with each reduced dimension set to 1 \
+        (expected <{expected}>, got <{got}>)"
     )]
-    AccumShapeMismatch,
+    AccumShapeMismatch { expected: Shape, got: Shape },
 }
 
 /// Compute the accumulator shape when `input_shape` is reduced over `reduced_dims`.
 ///
 /// Each dimension of `input_shape` that is in `reduced_dims` is set to 1.
-pub fn reduced_shape(input_shape: &[Dimension], reduced_dims: &[usize]) -> Vec<Dimension> {
-    let mut shape = input_shape.to_vec();
+pub fn reduced_shape(input_shape: &[Dimension], reduced_dims: &[usize]) -> Shape {
+    let mut shape = Shape::from(input_shape.to_vec());
     for &dim in reduced_dims {
         shape[dim] = Dimension::Static(1);
     }
@@ -703,17 +672,26 @@ pub trait ReductionOpInterface<T: ShapedType>: NOpdsInterface<2> + AllOperandsOf
 
         let expected = reduced_shape(input_ty.shape(), reduced_dims);
         let accum_shape = accum_ty.shape();
-        let compatible = expected.len() == accum_shape.len()
-            && expected.iter().zip(accum_shape.iter()).enumerate().all(
-                |(i, (expected, got))| match (expected, got) {
-                    // A reduced dimension must be a static 1.
-                    _ if reduced_dims.contains(&i) => *got == Dimension::Static(1),
-                    (Dimension::Static(e), Dimension::Static(g)) => e == g,
-                    _ => true,
-                },
-            );
+        let compatible =
+            expected.rank() == accum_shape.rank()
+                && expected.iter().zip(accum_shape.iter()).enumerate().all(
+                    |(i, (expected, got))| {
+                        if reduced_dims.contains(&i) {
+                            // A reduced dimension must be a static 1.
+                            *got == Dimension::Static(1)
+                        } else {
+                            expected.is_compatible(got)
+                        }
+                    },
+                );
         if !compatible {
-            return verify_err!(loc, ReductionOpInterfaceVerifyErr::AccumShapeMismatch);
+            return verify_err!(
+                loc,
+                ReductionOpInterfaceVerifyErr::AccumShapeMismatch {
+                    expected,
+                    got: accum_shape.clone()
+                }
+            );
         }
 
         Ok(())

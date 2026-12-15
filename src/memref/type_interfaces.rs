@@ -3,7 +3,11 @@
 
 //! Type interfaces for the memref dialect.
 
-use std::cell::Ref;
+use std::{
+    cell::Ref,
+    fmt::Display,
+    ops::{Deref, DerefMut},
+};
 
 use pliron::{
     attribute::Attribute,
@@ -11,9 +15,9 @@ use pliron::{
     builtin::{type_interfaces::FloatTypeInterface, types::IntegerType},
     combine::{self, Parser},
     context::Context,
-    derive::type_interface,
+    derive::{format, type_interface},
+    impl_printable_for_display,
     parsable::{Parsable, StateStream},
-    printable::Printable,
     result::Result,
     r#type::{Type, TypeHandle, TypeInterfaceHandle, Typed, type_cast, type_impls},
     value::Value,
@@ -27,19 +31,38 @@ pub enum Dimension {
     Static(usize),
 }
 
-impl Printable for Dimension {
-    fn fmt(
-        &self,
-        _ctx: &pliron::context::Context,
-        _state: &pliron::printable::State,
-        f: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
+impl Dimension {
+    /// Is this dimension compatible with `other`?
+    /// - Two static dimensions with unequal sizes are incompatible.
+    /// - They are comptabile in all other cases.
+    pub fn is_compatible(&self, other: &Dimension) -> bool {
+        match (self, other) {
+            (Dimension::Static(a), Dimension::Static(b)) => a == b,
+            _ => true,
+        }
+    }
+
+    /// Compute the more precise (static, when known) of two dimensions.
+    ///
+    /// Returns `None` if the two dimensions are [incompatible](Self::is_compatible).
+    pub fn merge(&self, other: &Dimension) -> Option<Dimension> {
+        match (self, other) {
+            (Dimension::Static(a), Dimension::Static(b)) if a != b => None,
+            (Dimension::Dynamic, dim) | (dim, _) => Some(dim.clone()),
+        }
+    }
+}
+
+impl Display for Dimension {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Dimension::Dynamic => write!(f, "?"),
             Dimension::Static(size) => write!(f, "{}", size),
         }
     }
 }
+
+impl_printable_for_display!(Dimension);
 
 impl Parsable for Dimension {
     type Arg = ();
@@ -56,12 +79,116 @@ impl Parsable for Dimension {
     }
 }
 
+/// The size of each dimension of a multi-dimensional [ShapedType].
+#[format("vec($0, Char(`x`))")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Shape(Vec<Dimension>);
+
+impl Shape {
+    /// Number of dimensions.
+    pub fn rank(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Are all dimensions static?
+    pub fn is_static(&self) -> bool {
+        self.iter().all(|dim| matches!(dim, Dimension::Static(_)))
+    }
+
+    /// Number of dynamic dimensions.
+    pub fn num_dynamic_dimensions(&self) -> usize {
+        self.iter()
+            .filter(|dim| matches!(dim, Dimension::Dynamic))
+            .count()
+    }
+
+    /// Number of elements: the product of the sizes of all dimensions.
+    ///
+    /// Returns `None` if any dimension is dynamic.
+    pub fn num_elements(&self) -> Option<usize> {
+        self.iter()
+            .map(|dim| match dim {
+                Dimension::Static(size) => Some(*size),
+                Dimension::Dynamic => None,
+            })
+            .product()
+    }
+
+    /// Is this shape compatible with `other`?
+    ///
+    /// Two shapes are compatible if
+    /// - their ranks are equal, and
+    /// - their dimensions are pairwise [compatible](Dimension::is_compatible).
+    pub fn is_compatible(&self, other: &Shape) -> bool {
+        self.rank() == other.rank() && self.iter().zip(other).all(|(a, b)| a.is_compatible(b))
+    }
+
+    /// Merge two shapes by [merging](Dimension::merge) their dimensions.
+    ///
+    /// Returns `None` if the two shapes are [incompatible](Self::is_compatible).
+    pub fn merge(&self, other: &Shape) -> Option<Shape> {
+        if self.rank() != other.rank() {
+            return None;
+        }
+        self.iter().zip(other).map(|(a, b)| a.merge(b)).collect()
+    }
+}
+
+impl Display for Shape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, dim) in self.iter().enumerate() {
+            if i > 0 {
+                write!(f, "x")?;
+            }
+            write!(f, "{dim}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Deref for Shape {
+    type Target = [Dimension];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Shape {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl From<Vec<Dimension>> for Shape {
+    fn from(dimensions: Vec<Dimension>) -> Self {
+        Self(dimensions)
+    }
+}
+
+impl FromIterator<Dimension> for Shape {
+    fn from_iter<I: IntoIterator<Item = Dimension>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+impl<'a> IntoIterator for &'a Shape {
+    type Item = &'a Dimension;
+    type IntoIter = std::slice::Iter<'a, Dimension>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MultiDimensionalTypeErr {
     #[error("Invalid element type {0} for multi-dimensional type")]
     InvalidElementType(String),
 }
 
+/// Represents multi-dimensional data, all of whose
+/// elements are of the [same type](Self::element_type).
 #[type_interface]
 pub trait MultiDimensionalType {
     /// Get the element type of the multi-dimensional type.
@@ -84,42 +211,32 @@ pub trait MultiDimensionalType {
     }
 }
 
+/// A [Shape]d (ranked) [MultiDimensionalType].
 #[type_interface]
 pub trait ShapedType: MultiDimensionalType {
     /// Get the shape of the shaped type.
-    fn shape(&self) -> &Vec<Dimension>;
+    fn shape(&self) -> &Shape;
 
     /// Are all dimensions static?
     fn has_static_shape(&self) -> bool {
-        self.shape()
-            .iter()
-            .all(|dim| matches!(dim, Dimension::Static(_)))
+        self.shape().is_static()
     }
 
     /// Number of dynamic dimensions.
     fn num_dynamic_dimensions(&self) -> usize {
-        self.shape()
-            .iter()
-            .filter(|dim| matches!(dim, Dimension::Dynamic))
-            .count()
+        self.shape().num_dynamic_dimensions()
     }
 
     /// Number of dimensions (Rank).
     fn rank(&self) -> usize {
-        self.shape().len()
+        self.shape().rank()
     }
 
     /// Number of elements: the product of the sizes of all dimensions.
     ///
-    /// The result is `None` if any dimension is dynamic.
+    /// Returns `None` if any dimension is dynamic.
     fn num_elements(&self) -> Option<usize> {
-        self.shape()
-            .iter()
-            .map(|dim| match dim {
-                Dimension::Static(size) => Some(*size),
-                Dimension::Dynamic => None,
-            })
-            .product()
+        self.shape().num_elements()
     }
 
     /// Verify the invariants of the shaped type.
@@ -169,3 +286,27 @@ pub trait DenseElementType {
 
 /// Alias for a handle around [DenseElementType].
 pub type DenseElementTypeHandle = TypeInterfaceHandle<dyn DenseElementType>;
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Dimension::{Dynamic, Static},
+        Shape,
+    };
+
+    #[test]
+    fn shape_merge_rules() {
+        let shape = |dims: &[_]| Shape::from(dims.to_vec());
+        let merge = |a: &[_], b: &[_]| shape(a).merge(&shape(b));
+        assert_eq!(merge(&[], &[]), Some(shape(&[])));
+        assert_eq!(
+            merge(
+                &[Static(2), Dynamic, Dynamic],
+                &[Dynamic, Static(3), Dynamic]
+            ),
+            Some(shape(&[Static(2), Static(3), Dynamic]))
+        );
+        assert_eq!(merge(&[Static(2)], &[Static(3)]), None);
+        assert_eq!(merge(&[Static(2)], &[Static(2), Static(3)]), None);
+    }
+}

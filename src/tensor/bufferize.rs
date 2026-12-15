@@ -930,7 +930,7 @@ fn infer_layouts(
             if entry {
                 None
             } else {
-                fully_dynamic(shape(arg).len())
+                fully_dynamic(shape(arg).rank())
             },
         );
     }
@@ -1002,7 +1002,7 @@ fn infer_layouts(
                     Some(iface) => iface.result_layout(ctx, result, &|u| {
                         get_layout(u, &layouts).expect("Operand layout must be known")
                     }),
-                    None => fully_dynamic(shape(result).len()),
+                    None => fully_dynamic(shape(result).rank()),
                 };
                 update(result, layout, &mut layouts);
             }
@@ -1019,7 +1019,7 @@ fn infer_layouts(
     for value in arguments.into_iter().chain(results) {
         layouts
             .entry(value)
-            .or_insert_with(|| fully_dynamic(shape(value).len()));
+            .or_insert_with(|| fully_dynamic(shape(value).rank()));
     }
 
     // A function result gets the merged layout of the values returned at its position.

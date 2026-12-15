@@ -69,7 +69,7 @@ use crate::{
             MatMulOp as MemrefMatMulOp, ReshapeOp as MemrefReshapeOp, SliceParam,
             SubviewOp as MemrefSubviewOp, TransposeOp as MemrefTransposeOp, YieldOp,
         },
-        type_interfaces::{Dimension, MultiDimensionalType, ShapedType, expect_shaped_type},
+        type_interfaces::{Dimension, MultiDimensionalType, Shape, ShapedType, expect_shaped_type},
         types::RankedMemrefType,
     },
     tensor::{
@@ -503,7 +503,7 @@ impl BufferizableOpInterface for BroadcastOp {
         let source_shape = source_ty.deref(ctx).shape().clone();
         let result_ty = tensor_type_to_memref_type(self.get_result(ctx).get_type(ctx), ctx)?;
         let result_shape = result_ty.deref(ctx).shape().clone();
-        let rank_offset = result_shape.len() - source_shape.len();
+        let rank_offset = result_shape.rank() - source_shape.rank();
         let alloc = bufferizer_state.tmm.create_memref_alloc(
             ctx,
             result_ty,
@@ -512,7 +512,7 @@ impl BufferizableOpInterface for BroadcastOp {
         rewriter.append_operation(ctx, alloc.get_operation());
         struct State {
             source: Value,
-            source_shape: Vec<Dimension>,
+            source_shape: Shape,
             rank_offset: usize,
             element_type: TypeHandle,
         }
@@ -521,7 +521,7 @@ impl BufferizableOpInterface for BroadcastOp {
             ctx,
             alloc.get_result(ctx),
             |ctx, state, inserter, indices| {
-                let mut source_indices = Vec::with_capacity(state.source_shape.len());
+                let mut source_indices = Vec::with_capacity(state.source_shape.rank());
                 for (i, dim) in state.source_shape.iter().enumerate() {
                     if matches!(dim, Dimension::Static(1)) {
                         let zero = IndexConstantOp::new(ctx, 0);
@@ -1576,7 +1576,7 @@ impl BufferizableOpInterface for ConvOp {
             element_type: TypeHandle,
             shape: &[&SliceParam],
         ) -> (TypedHandle<RankedMemrefType>, Vec<Value>) {
-            let dimensions = shape.iter().map(|size| size.dimension()).collect();
+            let dimensions: Shape = shape.iter().map(|size| size.dimension()).collect();
             let dynamic_sizes = shape
                 .iter()
                 .filter_map(|size| match size {
