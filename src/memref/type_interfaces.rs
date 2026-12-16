@@ -34,7 +34,7 @@ pub enum Dimension {
 impl Dimension {
     /// Is this dimension compatible with `other`?
     /// - Two static dimensions with unequal sizes are incompatible.
-    /// - They are comptabile in all other cases.
+    /// - They are compatible in all other cases.
     pub fn is_compatible(&self, other: &Dimension) -> bool {
         match (self, other) {
             (Dimension::Static(a), Dimension::Static(b)) => a == b,

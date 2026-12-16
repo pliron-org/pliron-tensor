@@ -16,7 +16,7 @@ use crate::memref::{
 };
 
 /// Materialize `param` as an index value.
-pub(crate) fn materialize_slice_param(
+pub fn materialize_slice_param(
     ctx: &mut Context,
     inserter: &mut dyn Inserter,
     param: &SliceParam,
@@ -32,7 +32,7 @@ pub(crate) fn materialize_slice_param(
 }
 
 /// Materialize all `params` as index values.
-pub(crate) fn materialize_slice_params(
+pub fn materialize_slice_params(
     ctx: &mut Context,
     inserter: &mut dyn Inserter,
     params: &[SliceParam],
@@ -45,7 +45,7 @@ pub(crate) fn materialize_slice_params(
 
 /// Materialize the product of `sizes`.
 /// Returns [SliceParam::Static] when all `sizes` are static.
-pub(crate) fn materialize_slice_param_product(
+pub fn materialize_slice_param_product(
     ctx: &mut Context,
     inserter: &mut dyn Inserter,
     sizes: &[SliceParam],
@@ -75,7 +75,7 @@ pub(crate) fn materialize_slice_param_product(
 /// - from a new `memref.dim` on `value` otherwise.
 ///
 /// [DynamicDimensionOperandsOp]: crate::memref::op_interfaces::DynamicDimensionOperandsOp
-pub(crate) fn materialize_dynamic_dim_size(
+pub fn materialize_dynamic_dim_size(
     ctx: &mut Context,
     inserter: &mut dyn Inserter,
     value: Value,
@@ -93,7 +93,7 @@ pub(crate) fn materialize_dynamic_dim_size(
 
 /// Materialize the sizes of all of `value`'s dynamic dimensions,
 /// each with [materialize_dynamic_dim_size].
-pub(crate) fn materialize_dynamic_dim_sizes(
+pub fn materialize_dynamic_dim_sizes(
     ctx: &mut Context,
     inserter: &mut dyn Inserter,
     value: Value,
@@ -110,7 +110,7 @@ pub(crate) fn materialize_dynamic_dim_sizes(
 /// Materialize the size of `value`'s dimension `dim`:
 /// - as an index constant, if it is static,
 /// - with [materialize_dynamic_dim_size] otherwise.
-pub(crate) fn materialize_dim_size(
+pub fn materialize_dim_size(
     ctx: &mut Context,
     inserter: &mut dyn Inserter,
     value: Value,
@@ -129,7 +129,7 @@ pub(crate) fn materialize_dim_size(
 
 /// Materialize the size of `value`'s dimension `dim` as a [SliceParam].
 /// A dynamic size is materialized with [materialize_dynamic_dim_size].
-pub(crate) fn materialize_dim_size_as_slice_param(
+pub fn materialize_dim_size_as_slice_param(
     ctx: &mut Context,
     inserter: &mut dyn Inserter,
     value: Value,
