@@ -962,6 +962,12 @@ float_unary_tensor_op!(
     SqrtOp
 );
 
+float_unary_tensor_op!(
+    /// Elementwise Gauss error function of a float tensor.
+    "tensor.erf",
+    ErfOp
+);
+
 /// [Reduction](ReductionOpInterface) of a tensor into an accumulator tensor.
 ///
 /// ## Operand(s)

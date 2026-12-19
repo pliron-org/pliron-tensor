@@ -84,7 +84,7 @@ use crate::{
         },
         ops::{
             AddOp, BatchMatMulOp, BroadcastOp, ConstantOp, ConvOp, DimOp, DivOp, ElementwiseCastOp,
-            EmptyOp, ExpOp, ExtractOp, ExtractSliceOp as TensorExtractSliceOp, GenerateOp,
+            EmptyOp, ErfOp, ExpOp, ExtractOp, ExtractSliceOp as TensorExtractSliceOp, GenerateOp,
             InsertSliceOp as TensorInsertSliceOp, LogOp, MatMulOp, MaxOp, MinOp, MulOp, PoolOp,
             ReduceOp, ReshapeOp as TensorReshapeOp, SplatOp, SqrtOp, SubOp,
             TransposeOp as TensorTransposeOp,
@@ -1064,6 +1064,12 @@ impl ElementWiseUnaryTensorOpToMemref for SqrtOp {
     }
 }
 
+impl ElementWiseUnaryTensorOpToMemref for ErfOp {
+    fn build_memref_op(&self, ctx: &mut Context, res: Value, input: Value) -> Ptr<Operation> {
+        memref::ops::ErfOp::new(ctx, res, input).get_operation()
+    }
+}
+
 macro_rules! impl_non_aliasing_bufferizable {
     ($op_ty:ty, $to_memref:ident) => {
         #[op_interface_impl]
@@ -1102,6 +1108,7 @@ impl_non_aliasing_bufferizable!(MinOp, ElementWiseBinaryTensorOpToMemref);
 impl_non_aliasing_bufferizable!(ExpOp, ElementWiseUnaryTensorOpToMemref);
 impl_non_aliasing_bufferizable!(LogOp, ElementWiseUnaryTensorOpToMemref);
 impl_non_aliasing_bufferizable!(SqrtOp, ElementWiseUnaryTensorOpToMemref);
+impl_non_aliasing_bufferizable!(ErfOp, ElementWiseUnaryTensorOpToMemref);
 
 /// Allow [pliron_llvm::ops::LoadOp] to participate in bufferization when it
 /// loads a tensor value — the rewrite converts the result type to memref.

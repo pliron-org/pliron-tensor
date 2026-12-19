@@ -14,11 +14,13 @@ use pliron::{
         },
         ops::ModuleOp,
         type_interfaces::FloatTypeInterface,
-        types::{IntegerType, Signedness},
+        types::{FP16Type, FP32Type, FP64Type, IntegerType, Signedness},
     },
     context::{Context, Ptr},
     derive::{op_interface_impl, type_interface_impl},
     graph::find_ancestor_of_op_type,
+    ident,
+    identifier::Identifier,
     input_err, input_error,
     irbuild::{
         dialect_conversion::{DialectConversion, DialectConversionRewriter, OperandsInfo},
@@ -51,12 +53,16 @@ use pliron_llvm::{
     data_layout::DataLayout,
     function_call_utils::{
         compute_type_size_in_bytes, lookup_or_create_free_fn, lookup_or_create_malloc_fn,
+        lookup_or_insert_function,
     },
     op_interfaces::{
-        AlignableOpInterface, BinArithOp, CastOpInterface, FloatBinArithOpWithFastMathFlags,
-        IntBinArithOpWithOverflowFlag,
+        AlignableOpInterface, BinArithOp, CastOpInterface, FastMathFlags,
+        FloatBinArithOpWithFastMathFlags, IntBinArithOpWithOverflowFlag,
     },
-    ops::{AddressOfOp, BitcastOp, CallIntrinsicOp, CallOp, GlobalOp as LlvmGlobalOp, MulOp},
+    ops::{
+        AddressOfOp, BitcastOp, CallIntrinsicOp, CallOp, FPExtOp, FPTruncOp,
+        GlobalOp as LlvmGlobalOp, MulOp,
+    },
     types::{ArrayType, FuncType, StructLayout},
 };
 use pliron_llvm_intrinsics::mangling::llvm_mangled_ty;
@@ -72,8 +78,8 @@ use crate::memref::{
         TransposeOpInterface,
     },
     ops::{
-        AddOp, AllocOp, CopyOp, DeallocOp, DimOp, DivOp, ExpOp, GenerateOp, GetGlobalOp, GlobalOp,
-        LoadOp, LogOp, MatMulOp as MemrefMatMulOp, MaxOp, MemrefCastOp, MinOp,
+        AddOp, AllocOp, CopyOp, DeallocOp, DimOp, DivOp, ErfOp, ExpOp, GenerateOp, GetGlobalOp,
+        GlobalOp, LoadOp, LogOp, MatMulOp as MemrefMatMulOp, MaxOp, MemrefCastOp, MinOp,
         MulOp as MemrefMulOp, ReduceOp, ReshapeOp, SqrtOp, StoreOp, SubOp, SubviewOp, TransposeOp,
         YieldOp,
     },
@@ -841,12 +847,16 @@ impl ToCFDialect for MinOp {
 pub enum ElementWiseUnaryMemrefOpConversionErr {
     #[error("Expected memref operand type not found among the previous types of the operand")]
     ExpectedMemrefTypeNotFound,
+    #[error("{op} cannot be lowered for the element type {ty}")]
+    UnsupportedElementType { op: String, ty: String },
+    #[error("Nearest symbol table not found")]
+    NearestSymbolTableNotFound,
 }
 
 /// Shared lowering for elementwise unary ops ([ElementWiseUnaryMemrefOpInterface]).
 /// An [NDForOp] over the result shape:
 /// * loads the input
-/// * applies the scalar LLVM op
+/// * applies the scalar LLVM op(s)
 /// * stores the result
 /// * inserts casts to / from signless integers when necessary
 ///
@@ -894,21 +904,23 @@ trait ElementWiseUnaryMemrefOpToCF: ElementWiseUnaryMemrefOpInterface {
 
         let ndforop = {
             let scoped_rewriter = ScopedRewriter::new(rewriter, OpInsertionPoint::Unset);
-            struct State<'a> {
+            struct State<'a, OpTy: ?Sized> {
+                op: &'a OpTy,
                 rewriter: ScopedRewriter<'a>,
                 memref_result: Value,
                 memref_input: Value,
-                op_fn: fn(&mut Context, Value, TypeHandle) -> Ptr<Operation>,
                 elem_ty: TypeHandle,
+                status: Result<()>,
             }
             let mut state = State {
+                op: self,
                 rewriter: scoped_rewriter,
                 memref_result,
                 memref_input: self.get_input_memref(ctx),
-                op_fn: self.build_llvm_op(),
                 elem_ty: element_ty,
+                status: Ok(()),
             };
-            NDForOp::new(
+            let ndforop = NDForOp::new(
                 ctx,
                 lbs,
                 sizes,
@@ -923,16 +935,22 @@ trait ElementWiseUnaryMemrefOpToCF: ElementWiseUnaryMemrefOpInterface {
                     rewriter.append_op(ctx, &loaded);
                     let input = bitcast_to(ctx, rewriter, loaded.get_result(ctx), value_ty);
 
-                    let result = (state.op_fn)(ctx, input, element_ty);
-                    rewriter.append_operation(ctx, result);
-                    let result = result.deref(ctx).get_result(0);
+                    let result = match state.op.build_element(ctx, rewriter, input, element_ty) {
+                        Ok(result) => result,
+                        Err(err) => {
+                            state.status = Err(err);
+                            return;
+                        }
+                    };
                     let result = bitcast_to(ctx, rewriter, result, element_ty);
 
                     let store_op = StoreOp::new(ctx, result, state.memref_result, indices);
                     rewriter.append_op(ctx, &store_op);
                 },
                 &mut state,
-            )
+            );
+            state.status?;
+            ndforop
         };
 
         rewriter.append_op(ctx, &ndforop);
@@ -940,11 +958,17 @@ trait ElementWiseUnaryMemrefOpToCF: ElementWiseUnaryMemrefOpInterface {
         Ok(())
     }
 
-    /// Build the per-element LLVM op from
-    /// (1) a signless element value and
-    /// (2) its element type before conversion to LLVM's signless types.
-    /// The caller inserts the returned op.
-    fn build_llvm_op(&self) -> fn(&mut Context, Value, TypeHandle) -> Ptr<Operation>;
+    /// Generate code for one result element and return that element.
+    ///
+    /// `input` must be signless.
+    /// `element_ty` must be before conversion to LLVM's signless types.
+    fn build_element(
+        &self,
+        ctx: &mut Context,
+        inserter: &mut dyn Inserter,
+        input: Value,
+        element_ty: TypeHandle,
+    ) -> Result<Value>;
 }
 
 /// Build a call to `llvm.{base_name}.{suffix}` with `input` as its argument,
@@ -964,8 +988,16 @@ macro_rules! impl_unary_intrinsic_to_cf {
     ($($op:ty => $intrinsic:literal),+ $(,)?) => {
         $(
             impl ElementWiseUnaryMemrefOpToCF for $op {
-                fn build_llvm_op(&self) -> fn(&mut Context, Value, TypeHandle) -> Ptr<Operation> {
-                    |ctx, input, _elem_ty| build_unary_intrinsic(ctx, $intrinsic, input)
+                fn build_element(
+                    &self,
+                    ctx: &mut Context,
+                    inserter: &mut dyn Inserter,
+                    input: Value,
+                    _element_ty: TypeHandle,
+                ) -> Result<Value> {
+                    let call = build_unary_intrinsic(ctx, $intrinsic, input);
+                    inserter.append_operation(ctx, call);
+                    Ok(call.deref(ctx).get_result(0))
                 }
             }
 
@@ -994,6 +1026,94 @@ impl_unary_intrinsic_to_cf!(
     LogOp => "log",
     SqrtOp => "sqrt",
 );
+
+/// Pick the right `libm` "erf" function and its operand type, for `element_ty`.
+///
+/// | `element_ty` | `libm` function | operand type |
+/// |--------------|-----------------|--------------|
+/// | f16          | `erff`          | f32          |
+/// | f32          | `erff`          | f32          |
+/// | f64          | `erf`           | f64          |
+///
+/// Returns `None` for any other type.
+fn erf_function(ctx: &Context, element_ty: TypeHandle) -> Option<(Identifier, TypeHandle)> {
+    let ty = element_ty.deref(ctx);
+    if ty.is::<FP16Type>() || ty.is::<FP32Type>() {
+        Some((ident!("erff"), FP32Type::get(ctx).into()))
+    } else if ty.is::<FP64Type>() {
+        Some((ident!("erf"), FP64Type::get(ctx).into()))
+    } else {
+        None
+    }
+}
+
+/// Lower each element to a call to [erf_function]
+impl ElementWiseUnaryMemrefOpToCF for ErfOp {
+    fn build_element(
+        &self,
+        ctx: &mut Context,
+        inserter: &mut dyn Inserter,
+        input: Value,
+        element_ty: TypeHandle,
+    ) -> Result<Value> {
+        let Some((name, function_ty)) = erf_function(ctx, element_ty) else {
+            return input_err!(
+                self.loc(ctx),
+                ElementWiseUnaryMemrefOpConversionErr::UnsupportedElementType {
+                    op: Self::get_opid_static().to_string(),
+                    ty: element_ty.disp(ctx).to_string(),
+                }
+            );
+        };
+        let symbol_table_op = nearest_symbol_table(ctx, self.get_operation()).ok_or_else(|| {
+            input_error!(
+                self.loc(ctx),
+                ElementWiseUnaryMemrefOpConversionErr::NearestSymbolTableNotFound
+            )
+        })?;
+        lookup_or_insert_function(
+            ctx,
+            &mut SymbolTableCollection::default(),
+            symbol_table_op,
+            name.clone(),
+            function_ty,
+            vec![function_ty],
+            false,
+        )?;
+
+        let needs_cast = function_ty != element_ty;
+        let mut argument = input;
+        if needs_cast {
+            let extended = FPExtOp::new(ctx, argument, function_ty);
+            extended.set_fast_math_flags(ctx, FastmathFlagsAttr::default());
+            inserter.append_op(ctx, &extended);
+            argument = extended.get_result(ctx);
+        }
+        let callee_ty = FuncType::get(ctx, function_ty, vec![function_ty], false);
+        let call = CallOp::new(ctx, CallOpCallable::Direct(name), callee_ty, vec![argument]);
+        inserter.append_op(ctx, &call);
+        let mut result = call.get_result(ctx);
+        if needs_cast {
+            let truncated = FPTruncOp::new(ctx, result, element_ty);
+            truncated.set_fast_math_flags(ctx, FastmathFlagsAttr::default());
+            inserter.append_op(ctx, &truncated);
+            result = truncated.get_result(ctx);
+        }
+        Ok(result)
+    }
+}
+
+#[op_interface_impl]
+impl ToCFDialect for ErfOp {
+    fn rewrite(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        operands_info: &OperandsInfo,
+    ) -> Result<()> {
+        <Self as ElementWiseUnaryMemrefOpToCF>::rewrite(self, ctx, rewriter, operands_info)
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReduceOpConversionErr {

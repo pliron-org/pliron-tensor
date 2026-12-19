@@ -794,6 +794,13 @@ float_unary_memref_op!(
     SqrtOp
 );
 
+float_unary_memref_op!(
+    /// Elementwise Gauss error function of a float memref.
+    "memref.erf",
+    "$0 ` <- erf(` $1 `)`",
+    ErfOp
+);
+
 /// [Reduction](ReductionOpInterface) of a memref into an accumulator memref.
 ///
 /// ## Operand(s)

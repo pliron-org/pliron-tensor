@@ -1491,6 +1491,58 @@ fn test_float_unary_and_reduce() {
         );
     }
 
+    // Test tensor.erf
+    let erf_input = [0.0f32, 0.5, -1.0, 2.0, -inf, inf, nan, -0.0];
+    let erf_expected = [
+        0.0f32,
+        0.520_499_9,
+        -0.842_700_8,
+        0.995_322_3,
+        -1.0,
+        1.0,
+        nan,
+        -0.0,
+    ];
+    for (name, tolerance) in [("test_erf_f32", 2.0 * f32::EPSILON), ("test_erf_f16", 1e-3)] {
+        let erf_descr = input_tensor(&[8], &erf_input).build_ir_descriptor();
+        let mut erf_output = output_tensor::<f32>(&[8]).build_ir_descriptor();
+        let erf = unsafe { lookup_fn::<extern "C" fn(*const u8, *mut u8) -> ()>(&jit, name) };
+        erf(erf_descr.as_ptr(), erf_output.as_mut_ptr());
+        let actual = unsafe { output_data::<f32>(&erf_output, 1) };
+        for ((x, a), e) in erf_input.iter().zip(actual).zip(erf_expected) {
+            let is_close =
+                (a - e).abs() <= tolerance && a.is_sign_negative() == e.is_sign_negative();
+            assert!(
+                a.same(e) || is_close,
+                "{name}: erf({x}): got {a}, expected {e}"
+            );
+        }
+    }
+
+    // tensor.erf with a dynamic dimension
+    let erf_input = [0.0f64, 0.5, -1.0, 2.0, -0.5, 1.0];
+    let erf_expected = [
+        0.0f64,
+        0.520_499_877_813_046_5,
+        -0.842_700_792_949_714_9,
+        0.995_322_265_018_952_7,
+        -0.520_499_877_813_046_5,
+        0.842_700_792_949_714_9,
+    ];
+    let erf_descr = input_tensor(&[3, 2], &erf_input).build_ir_descriptor();
+    let mut erf_output = output_tensor::<f64>(&[3, 2]).build_ir_descriptor();
+    let erf_f64 = unsafe {
+        lookup_fn::<extern "C" fn(*const u8, *mut u8) -> ()>(&jit, "test_erf_f64_dynamic")
+    };
+    erf_f64(erf_descr.as_ptr(), erf_output.as_mut_ptr());
+    let actual = unsafe { output_data::<f64>(&erf_output, 2) };
+    for ((x, a), e) in erf_input.iter().zip(actual).zip(erf_expected) {
+        assert!(
+            (a - e).abs() <= 2.0 * f64::EPSILON,
+            "erf({x}): got {a}, expected {e}"
+        );
+    }
+
     // Each reduction kind must combine the initial value and the input elements
     // that map to each accumulator element.
     let shape = [2, 3, 4];
